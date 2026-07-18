@@ -1,0 +1,1950 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sanger 序列分析工作站</title>
+    <style>
+        :root {
+            --navy: #102a43;
+            --blue: #1769aa;
+            --blue-2: #2b8cc4;
+            --cyan: #13a6b2;
+            --green: #17845b;
+            --red: #c43d4b;
+            --orange: #df761f;
+            --ink: #243b53;
+            --muted: #627d98;
+            --line: #d7e2ec;
+            --surface: #ffffff;
+            --surface-2: #f4f8fb;
+            --shadow: 0 12px 32px rgba(16, 42, 67, 0.10);
+        }
+
+        * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        body {
+            margin: 0;
+            min-height: 100vh;
+            color: var(--ink);
+            background: linear-gradient(140deg, #edf5fa 0%, #f7fbfd 52%, #eef7f4 100%);
+            font-family: "Segoe UI", "Microsoft YaHei", Arial, sans-serif;
+        }
+        button, input, select, textarea { font: inherit; }
+        button { cursor: pointer; }
+
+        .app-header {
+            position: sticky;
+            top: 0;
+            z-index: 50;
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            min-height: 68px;
+            padding: 10px clamp(16px, 3vw, 42px);
+            color: #fff;
+            background: linear-gradient(100deg, #0b2740, #124f73 58%, #147a7d);
+            box-shadow: 0 5px 22px rgba(11, 39, 64, 0.24);
+        }
+        .brand { display: flex; align-items: center; gap: 12px; min-width: 250px; }
+        .brand-mark {
+            display: grid;
+            place-items: center;
+            width: 42px;
+            height: 42px;
+            border: 1px solid rgba(255,255,255,.35);
+            border-radius: 12px;
+            background: rgba(255,255,255,.12);
+            font-size: 23px;
+        }
+        .brand strong { display: block; letter-spacing: .04em; }
+        .brand small { color: #c7e7ef; }
+        .top-nav { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
+        .nav-btn {
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 8px 12px;
+            color: #d9edf2;
+            background: transparent;
+        }
+        .nav-btn:hover, .nav-btn.active {
+            color: #fff;
+            border-color: rgba(255,255,255,.26);
+            background: rgba(255,255,255,.13);
+        }
+
+        main { width: min(1240px, calc(100% - 32px)); margin: 30px auto 56px; }
+        .view { animation: rise .22s ease-out; }
+        @keyframes rise { from { opacity: .4; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+        .page-heading { margin-bottom: 22px; }
+        .page-heading h1 { margin: 0 0 7px; color: var(--navy); font-size: clamp(25px, 3vw, 34px); }
+        .page-heading p { margin: 0; color: var(--muted); line-height: 1.7; }
+
+        .home-hero {
+            padding: clamp(24px, 4vw, 46px);
+            border: 1px solid rgba(23,105,170,.14);
+            border-radius: 22px;
+            color: #fff;
+            background:
+                radial-gradient(circle at 92% 10%, rgba(65,207,200,.35), transparent 24%),
+                linear-gradient(120deg, #102f4d, #17628a 60%, #17847e);
+            box-shadow: var(--shadow);
+        }
+        .home-hero h1 { margin: 0 0 12px; font-size: clamp(30px, 5vw, 48px); }
+        .home-hero p { max-width: 760px; margin: 0; color: #d8eef3; line-height: 1.75; }
+        .home-stats { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 22px; }
+        .stat-chip { padding: 7px 12px; border-radius: 999px; background: rgba(255,255,255,.12); }
+        .entry-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; margin-top: 24px; }
+        .entry-card {
+            position: relative;
+            min-height: 230px;
+            padding: 24px;
+            overflow: hidden;
+            text-align: left;
+            border: 1px solid var(--line);
+            border-radius: 18px;
+            color: var(--ink);
+            background: rgba(255,255,255,.92);
+            box-shadow: var(--shadow);
+            transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+        }
+        .entry-card:hover { transform: translateY(-4px); border-color: #8fc3dc; box-shadow: 0 18px 38px rgba(16,42,67,.15); }
+        .entry-icon { font-size: 34px; }
+        .entry-card h2 { margin: 17px 0 8px; color: var(--navy); font-size: 21px; }
+        .entry-card p { margin: 0; color: var(--muted); line-height: 1.65; }
+        .entry-arrow { position: absolute; right: 20px; bottom: 17px; color: var(--blue); font-weight: 700; }
+
+        .module-stack { display: grid; gap: 18px; }
+        .panel {
+            padding: 20px;
+            border: 1px solid var(--line);
+            border-radius: 14px;
+            background: rgba(255,255,255,.95);
+            box-shadow: 0 7px 22px rgba(16,42,67,.07);
+        }
+        .panel + .panel { margin-top: 18px; }
+        .module-stack > .panel + .panel { margin-top: 0; }
+        .panel-title { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+        .panel-title h2, .panel-title h3 { margin: 0; color: var(--navy); }
+        .panel-title h2 { font-size: 19px; }
+        .panel-title h3 { font-size: 16px; }
+        .step-badge { color: var(--blue); font-size: 12px; font-weight: 700; letter-spacing: .08em; }
+        .hint, .empty-note { color: var(--muted); font-size: 13px; line-height: 1.6; }
+        .empty-note { padding: 22px; text-align: center; border: 1px dashed #b9cada; border-radius: 10px; background: var(--surface-2); }
+
+        .field { margin-bottom: 14px; }
+        .field:last-child { margin-bottom: 0; }
+        .field label { display: block; margin-bottom: 6px; color: #334e68; font-size: 13px; font-weight: 700; }
+        input[type="text"], input[type="search"], input[type="number"], select, textarea {
+            width: 100%;
+            border: 1px solid #bcccdc;
+            border-radius: 8px;
+            padding: 10px 11px;
+            color: var(--ink);
+            background: #fff;
+            outline: none;
+        }
+        textarea { min-height: 120px; resize: vertical; font-family: Consolas, "Courier New", monospace; line-height: 1.45; }
+        input:focus, select:focus, textarea:focus { border-color: var(--blue-2); box-shadow: 0 0 0 3px rgba(43,140,196,.13); }
+        input[type="file"] { width: 100%; color: var(--muted); }
+        .inline-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+        .choice-row { display: flex; flex-wrap: wrap; gap: 14px; }
+        .choice-row label { display: inline-flex; align-items: center; gap: 6px; font-weight: 500; }
+
+        .choice-select { position: relative; width: 100%; }
+        .native-choice-select {
+            position: absolute !important;
+            width: 1px !important;
+            height: 1px !important;
+            padding: 0 !important;
+            overflow: hidden;
+            opacity: 0;
+            pointer-events: none;
+        }
+        .choice-trigger {
+            display: flex;
+            width: 100%;
+            min-height: 43px;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 9px 11px;
+            text-align: left;
+            border: 1px solid #bcccdc;
+            border-radius: 8px;
+            color: var(--ink);
+            background: #fff;
+        }
+        .choice-trigger:hover, .choice-trigger[aria-expanded="true"] { border-color: var(--blue-2); box-shadow: 0 0 0 3px rgba(43,140,196,.10); }
+        .choice-trigger::after { content: "▾"; flex: 0 0 auto; color: var(--blue); font-size: 14px; }
+        .choice-popover {
+            position: absolute;
+            top: calc(100% + 7px);
+            left: 0;
+            z-index: 40;
+            width: min(620px, calc(100vw - 44px));
+            max-height: 310px;
+            padding: 10px;
+            overflow: auto;
+            border: 1px solid #a9c8d8;
+            border-radius: 16px;
+            opacity: 0;
+            transform: translateY(-9px) scale(.965);
+            transform-origin: top left;
+            pointer-events: none;
+            background: rgba(255,255,255,.88);
+            backdrop-filter: blur(18px) saturate(1.15);
+            box-shadow: 0 18px 44px rgba(16,42,67,.20);
+            scrollbar-width: none;
+            transition: opacity .22s cubic-bezier(.16,1,.3,1), transform .22s cubic-bezier(.16,1,.3,1);
+        }
+        .choice-popover::-webkit-scrollbar { display: none; }
+        .choice-popover.is-open { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+        .choice-popover[hidden] { display: none; }
+        .choice-popover-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(116px, 1fr)); gap: 8px; }
+        .choice-option {
+            min-height: 46px;
+            padding: 9px 11px;
+            text-align: left;
+            border: 1px solid #cbdbe5;
+            border-radius: 9px;
+            color: #334e68;
+            background: #f8fbfd;
+        }
+        .choice-option:hover { border-color: var(--blue-2); background: #edf7fb; }
+        .choice-option.selected { color: #fff; border-color: var(--blue); background: var(--blue); }
+        .choice-option:disabled { cursor: not-allowed; opacity: .5; }
+        .category-combobox { position: relative; display: grid; grid-template-columns: minmax(0,1fr) 44px; }
+        .category-combobox input { border-radius: 8px 0 0 8px; }
+        .category-picker-button { border: 1px solid #bcccdc; border-left: 0; border-radius: 0 8px 8px 0; color: var(--blue); background: #f7fbfd; font-size: 16px; }
+        .category-combobox .choice-popover { top: calc(100% + 7px); grid-column: 1 / -1; }
+
+        .btn-row { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+        .btn {
+            border: 1px solid transparent;
+            border-radius: 8px;
+            padding: 9px 15px;
+            font-weight: 700;
+            transition: filter .15s ease, transform .15s ease;
+        }
+        .btn:hover:not(:disabled) { filter: brightness(.94); transform: translateY(-1px); }
+        .btn:disabled { cursor: not-allowed; opacity: .52; }
+        .btn-primary { color: #fff; background: var(--blue); }
+        .btn-success { color: #fff; background: var(--green); }
+        .btn-danger { color: #fff; background: var(--red); }
+        .btn-muted { color: #fff; background: #526d82; }
+        .btn-outline { color: var(--blue); border-color: #8ebbd4; background: #f7fbfd; }
+        .btn-small { padding: 6px 10px; font-size: 12px; }
+        .run-bar { display: flex; gap: 10px; margin-top: 18px; }
+        .run-bar .btn-primary, .run-bar .btn-success { flex: 1; padding: 13px 18px; font-size: 16px; }
+
+        .file-list { max-height: 240px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: #fbfdfe; }
+        .file-item { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border-bottom: 1px solid #e7eef4; }
+        .file-item:last-child { border-bottom: 0; }
+        .file-item-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .file-meta { color: var(--muted); font-size: 12px; }
+
+        .progress-panel { margin-top: 16px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: #f8fbfd; }
+        .progress-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; color: #486581; font-size: 13px; font-weight: 700; }
+        .progress-track { height: 14px; overflow: hidden; border-radius: 999px; background: #dfe9f0; }
+        .progress-fill { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--blue), #28b6c8); transition: width .25s ease; }
+        .progress-fill.done { background: var(--green); }
+        .progress-fill.indeterminate { width: 38%; animation: loading 1s ease-in-out infinite alternate; }
+        @keyframes loading { from { transform: translateX(-10%); } to { transform: translateX(185%); } }
+
+        .result-section { margin-top: 24px; }
+        .section-header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin: 24px 0 10px; }
+        .section-header h2 { margin: 0; color: var(--navy); font-size: 20px; }
+        .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 10px; }
+        table { width: 100%; border-collapse: collapse; background: #fff; }
+        th, td { padding: 10px 12px; border-bottom: 1px solid #e5edf3; text-align: left; vertical-align: top; }
+        th { color: #fff; background: #1a668f; font-size: 13px; white-space: nowrap; }
+        tr:last-child td { border-bottom: 0; }
+        .resizable-table { min-width: 680px; table-layout: fixed; }
+        .resizable-table th { position: relative; }
+        .column-resizer { position: absolute; top: 0; right: -4px; z-index: 2; width: 9px; height: 100%; cursor: col-resize; touch-action: none; }
+        .column-resizer::after { position: absolute; top: 22%; bottom: 22%; left: 4px; width: 1px; content: ""; background: rgba(255,255,255,.55); }
+        .column-resizer:hover::after, .column-resizer.is-resizing::after { width: 2px; background: #fff; }
+        .mutation-good { color: var(--green); font-weight: 800; }
+        .mutation-neutral { color: #334e68; font-weight: 800; }
+        .mutation-bad { color: var(--red); font-weight: 800; border-bottom: 2px wavy var(--orange); }
+        .mutation-separator { color: #9fb3c8; }
+        .error-text { color: var(--red); font-weight: 700; }
+
+        details.result-detail { margin-bottom: 12px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+        details.result-detail > summary { padding: 12px 14px; cursor: pointer; color: #243b53; background: #edf4f8; font-weight: 700; }
+        .detail-content { padding: 14px; }
+        .detail-content h4 { margin: 8px 0; color: #334e68; }
+        .detail-mutation-banner { margin-bottom: 14px; padding: 11px 13px; border: 1px solid #c8dce8; border-radius: 10px; background: #f4f9fc; line-height: 1.8; }
+        .detail-mutation-banner strong { margin-right: 8px; color: var(--navy); }
+        .alignment-result { margin-bottom: 16px; padding: 13px; overflow-x: auto; border-radius: 8px; color: #b8c7d1; background: #17212b; font: 13px/1.55 Consolas, "Courier New", monospace; }
+        .alignment-block { margin-bottom: 12px; white-space: pre; }
+        .alignment-block:last-child { margin-bottom: 0; }
+        .alignment-line { min-height: 20px; }
+        .match-symbol { color: #63d184; }
+        .alignment-mutation { color: #ff6b78; font-weight: 800; }
+        .alignment-low { border-bottom: 2px solid #d7b431; }
+        .alignment-low-mutation { color: #ff6b78; font-weight: 800; border-bottom: 2px wavy #ff8b32; }
+        .file-name-link { padding: 0; border: 0; color: var(--blue); background: transparent; font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-decoration-color: #8ebbd4; text-underline-offset: 3px; overflow-wrap: anywhere; cursor: pointer; }
+        .file-name-link:hover { color: #0c4f75; text-decoration-color: currentColor; }
+        .file-name-link:focus-visible { border-radius: 3px; outline: 2px solid #48a9c5; outline-offset: 3px; }
+        .report-only-details[hidden] { display: none; }
+
+        .modal-backdrop {
+            position: fixed;
+            inset: 0;
+            z-index: 120;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+            opacity: 0;
+            background: rgba(15, 33, 48, .52);
+            backdrop-filter: blur(7px);
+            transition: opacity .24s cubic-bezier(.16, 1, .3, 1);
+        }
+        .modal-backdrop[hidden] { display: none; }
+        .modal-backdrop.is-open { opacity: 1; }
+        .modal-card {
+            display: flex;
+            flex-direction: column;
+            width: min(1500px, calc(100vw - 48px));
+            max-height: 92vh;
+            overflow: hidden;
+            border: 1px solid rgba(255,255,255,.72);
+            border-radius: 20px;
+            background: rgba(248, 252, 254, .96);
+            box-shadow: 0 28px 80px rgba(7, 30, 48, .32);
+            transform: translateY(24px) scale(.965);
+            transition: transform .34s cubic-bezier(.16, 1, .3, 1);
+        }
+        .modal-backdrop.is-open .modal-card { transform: translateY(0) scale(1); }
+        .modal-header { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 15px 18px; border-bottom: 1px solid var(--line); }
+        .modal-header h2 { min-width: 0; margin: 0; overflow: hidden; color: var(--navy); font-size: 19px; text-overflow: ellipsis; white-space: nowrap; }
+        .modal-close { flex: 0 0 auto; width: 36px; height: 36px; padding: 0; border: 1px solid #bfd1dc; border-radius: 10px; color: #334e68; background: rgba(255,255,255,.76); font-size: 22px; line-height: 1; }
+        .modal-body { min-height: 0; padding: 18px; overflow: auto; scrollbar-width: thin; }
+        .modal-body .alignment-result { width: 100%; }
+        .nt-modal-backdrop { z-index: 135; }
+        .nt-detail-launch { margin-bottom: 14px; }
+        .btn-unavailable, .btn-unavailable:disabled { color: #fff; border-color: #26323b; background: #26323b; opacity: 1; cursor: not-allowed; }
+
+        .directory-source { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+        .directory-source input[type="file"] { flex: 1 1 320px; }
+        .directory-toolbar { display: grid; grid-template-columns: minmax(180px, 1fr) auto auto auto; gap: 10px; align-items: center; margin: 12px 0; }
+        .directory-table { max-height: 420px; overflow: auto; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+        .directory-row { display: grid; grid-template-columns: 34px minmax(160px, 1fr) 180px 90px; gap: 8px; align-items: center; padding: 8px 10px; border-bottom: 1px solid #e7eef4; font-size: 13px; }
+        .directory-row:last-child { border-bottom: 0; }
+        .directory-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        .library-toolbar { display: grid; grid-template-columns: 1fr auto; gap: 10px; margin-bottom: 12px; }
+        .template-list { max-height: 650px; overflow: auto; }
+        .template-card { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 12px; padding: 12px; border-bottom: 1px solid #e4edf3; }
+        .template-card:last-child { border-bottom: 0; }
+        .template-name { margin-bottom: 4px; color: var(--navy); font-weight: 800; }
+        .badge { display: inline-block; margin-right: 6px; padding: 2px 7px; border-radius: 999px; color: #176179; background: #dff2f4; font-size: 11px; font-weight: 800; }
+        .sequence-preview { margin-top: 5px; overflow: hidden; color: var(--muted); font: 11px Consolas, monospace; text-overflow: ellipsis; white-space: nowrap; }
+        .search-hit { margin-bottom: 12px; padding: 13px; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
+        .search-hit h4 { margin: 0 0 5px; color: var(--navy); }
+        .search-hit-meta { margin-bottom: 9px; color: var(--muted); font-size: 12px; }
+
+        .toast {
+            position: fixed;
+            right: 22px;
+            bottom: 22px;
+            z-index: 100;
+            max-width: min(420px, calc(100% - 44px));
+            padding: 12px 16px;
+            border-radius: 10px;
+            color: #fff;
+            background: #334e68;
+            box-shadow: var(--shadow);
+        }
+        .toast.success { background: var(--green); }
+        .toast.error { background: var(--red); }
+
+        @media (max-width: 980px) {
+            .entry-grid { grid-template-columns: 1fr 1fr; }
+            .app-header { align-items: flex-start; flex-direction: column; }
+            .brand { min-width: 0; }
+            .top-nav { margin-left: 0; }
+        }
+        @media (max-width: 620px) {
+            main { width: min(100% - 20px, 1240px); margin-top: 18px; }
+            .entry-grid { grid-template-columns: 1fr; }
+            .entry-card { min-height: 190px; }
+            .inline-fields, .directory-toolbar { grid-template-columns: 1fr; }
+            .directory-row { grid-template-columns: 30px minmax(130px,1fr); }
+            .directory-row .file-meta { display: none; }
+            .top-nav { overflow-x: auto; width: 100%; flex-wrap: nowrap; }
+            .nav-btn { white-space: nowrap; }
+            .modal-backdrop { padding: 10px; }
+            .modal-card { width: calc(100vw - 20px); max-height: 95vh; border-radius: 15px; }
+        }
+    </style>
+</head>
+<body>
+    <header class="app-header">
+        <div class="brand">
+            <div class="brand-mark">🧬</div>
+            <div><strong>Sanger 序列分析工作站</strong><small>本地高通量突变筛选工具</small></div>
+        </div>
+        <nav class="top-nav" aria-label="模块导航">
+            <button class="nav-btn active" type="button" data-view="home">首页</button>
+            <button class="nav-btn" type="button" data-view="standard">常规比对</button>
+            <button class="nav-btn" type="button" data-view="quick">快速比对</button>
+            <button class="nav-btn" type="button" data-view="search">搜索比对</button>
+            <button class="nav-btn" type="button" data-view="library">酶库管理</button>
+        </nav>
+    </header>
+
+    <main>
+        <section id="view-home" class="view">
+            <div class="home-hero">
+                <h1>从色谱文件到可靠突变结论</h1>
+                <p>在一个本地桌面工作台中完成模板管理、六读码框匹配、质量评估、批量结果审阅与离线报告导出。所有模板和测序数据均由本机后端处理。</p>
+                <div class="home-stats">
+                    <span class="stat-chip" id="homeTemplateCount">模板载入中…</span>
+                    <span class="stat-chip">AB1 / ABI / SEQ / FASTA / TXT</span>
+                    <span class="stat-chip">Q20 邻域质量评估</span>
+                </div>
+            </div>
+            <div class="entry-grid">
+                <button class="entry-card" type="button" data-view="standard">
+                    <span class="entry-icon">📊</span><h2>常规比对</h2>
+                    <p>批量上传测序文件，按全库、分类或单模板运行，并导出汇总与完整对齐报告。</p><span class="entry-arrow">进入 →</span>
+                </button>
+                <button class="entry-card" type="button" data-view="quick">
+                    <span class="entry-icon">⚡</span><h2>快速比对</h2>
+                    <p>粘贴临时模板与查询序列，或组合现有模板和单个文件，立即查看一次比对结果。</p><span class="entry-arrow">进入 →</span>
+                </button>
+                <button class="entry-card" type="button" data-view="search">
+                    <span class="entry-icon">🗂️</span><h2>搜索比对</h2>
+                    <p>本次会话授权测序目录，按文件名筛选并勾选目标样本后执行批量分析。</p><span class="entry-arrow">进入 →</span>
+                </button>
+                <button class="entry-card" type="button" data-view="library">
+                    <span class="entry-icon">🧪</span><h2>酶库管理</h2>
+                    <p>搜索、新增和编辑 DNA/AA 模板，并使用序列相似搜索快速定位候选模板。</p><span class="entry-arrow">进入 →</span>
+                </button>
+            </div>
+        </section>
+
+        <section id="view-standard" class="view" hidden>
+            <div class="page-heading"><h1>常规批量比对</h1><p>适合日常文库筛选。结果、进度与其它模块相互独立。</p></div>
+            <div class="module-stack">
+                <div class="panel">
+                    <div class="panel-title"><h2>参考模板策略</h2><span class="step-badge">STEP 01</span></div>
+                    <div id="standardStrategy"></div>
+                </div>
+                <div class="panel">
+                    <div class="panel-title"><h2>批量测序文件</h2><span class="step-badge">STEP 02</span></div>
+                    <div class="field"><input id="standardFileInput" type="file" multiple accept=".seq,.fasta,.fa,.fas,.fna,.txt,.ab1,.abi"></div>
+                    <div id="standardFileList" class="file-list"><div class="empty-note">尚未选择测序文件</div></div>
+                    <div class="run-bar">
+                        <button id="standardRunButton" class="btn btn-primary" type="button">开始批量分析</button>
+                        <button id="standardCancelButton" class="btn btn-outline" type="button" disabled>取消</button>
+                    </div>
+                    <div id="standardProgressPanel" class="progress-panel" hidden>
+                        <div class="progress-head"><span id="standardProgressText">准备中</span><span id="standardProgressPercent">0%</span></div>
+                        <div class="progress-track"><div id="standardProgressBar" class="progress-fill"></div></div>
+                    </div>
+                </div>
+            </div>
+            <div id="standardResultSection" class="result-section" hidden>
+                <div class="section-header"><h2>突变结果汇总</h2><div class="btn-row"><button class="btn btn-outline btn-small" type="button" data-export-csv="standard">导出 Excel（CSV）</button><button class="btn btn-muted btn-small" type="button" data-export-html="standard">导出 HTML 报告</button></div></div>
+                <div id="standardSummaryBox"></div>
+                <div id="standardDetailsBox" hidden></div>
+            </div>
+        </section>
+
+        <section id="view-quick" class="view" hidden>
+            <div class="page-heading"><h1>快速比对</h1><p>一次请求完成一个模板与一个查询序列的比对，适合临时检查和方法验证。</p></div>
+            <div class="module-stack">
+                <div class="panel">
+                    <div class="panel-title"><h2>参考序列</h2><span class="step-badge">REFERENCE</span></div>
+                    <div class="field"><label for="quickTemplateSource">模板来源</label><select id="quickTemplateSource"><option value="existing">选择已有模板</option><option value="paste">粘贴临时模板</option></select></div>
+                    <div id="quickExistingFields">
+                        <div class="field"><label for="quickExistingCategory">酶库分类</label><select id="quickExistingCategory"></select></div>
+                        <div class="field"><label for="quickExistingTemplate">具体模板</label><select id="quickExistingTemplate"></select></div>
+                    </div>
+                    <div id="quickPasteFields" hidden>
+                        <div class="field"><label for="quickTemplateType">模板类型</label><select id="quickTemplateType"><option value="dna">DNA</option><option value="aa">AA</option></select></div>
+                        <div class="field"><label for="quickTemplateSeq">模板序列</label><textarea id="quickTemplateSeq" placeholder="粘贴 DNA 或氨基酸模板序列"></textarea></div>
+                    </div>
+                </div>
+                <div class="panel">
+                    <div class="panel-title"><h2>待对比序列</h2><span class="step-badge">QUERY</span></div>
+                    <div class="field"><label for="quickQueryType">待对比序列类型</label><select id="quickQueryType"><option value="dna">DNA</option><option value="aa">AA</option></select></div>
+                    <div class="field"><label for="quickQuerySeq">粘贴待对比序列</label><textarea id="quickQuerySeq" placeholder="粘贴 DNA 或 AA 序列；若选择文件，则优先使用文件内容"></textarea></div>
+                    <div class="field"><label for="quickFileInput">或选择单个文件</label><input id="quickFileInput" type="file" accept=".seq,.fasta,.fa,.fas,.fna,.txt,.ab1,.abi"><div class="btn-row"><div id="quickFileNote" class="hint">未选择文件</div><button id="quickClearFileButton" class="btn btn-outline btn-small" type="button" hidden>改用粘贴序列</button></div><div class="hint">AB1/ABI 文件固定按 DNA 解析；SEQ/FASTA/TXT 可按上方选择作为 DNA 或 AA。</div></div>
+                </div>
+            </div>
+            <div class="run-bar">
+                <button id="quickRunButton" class="btn btn-success" type="button">立即比对</button>
+                <button id="quickCancelButton" class="btn btn-outline" type="button" disabled>取消</button>
+            </div>
+            <div id="quickProgressPanel" class="progress-panel" hidden>
+                <div class="progress-head"><span id="quickProgressText">正在比对</span><span>单任务</span></div>
+                <div class="progress-track"><div id="quickProgressBar" class="progress-fill indeterminate"></div></div>
+            </div>
+            <div id="quickResultSection" class="result-section" hidden>
+                <div class="section-header"><h2>快速比对结果</h2><div class="btn-row"><button class="btn btn-outline btn-small" type="button" data-export-csv="quick">导出 Excel（CSV）</button><button class="btn btn-muted btn-small" type="button" data-export-html="quick">导出 HTML 报告</button></div></div><div id="quickSummaryBox"></div>
+                <div class="section-header"><h2>NT / AA 对齐详情</h2></div><div id="quickDetailsBox"></div>
+            </div>
+        </section>
+
+        <section id="view-search" class="view" hidden>
+            <div class="page-heading"><h1>目录搜索比对</h1><p>支持记住上次授权目录；受浏览器安全限制，必要时下次启动只需点击一次重新授权。</p></div>
+            <div class="panel">
+                <div class="panel-title"><h2>选择并筛选测序目录</h2><span class="step-badge">REMEMBERED ACCESS</span></div>
+                <div class="directory-source">
+                    <button id="directoryPickerButton" class="btn btn-primary" type="button">选择并记住目录</button>
+                    <button id="directoryRestoreButton" class="btn btn-outline" type="button" hidden>重新打开上次目录</button>
+                    <input id="directoryInput" type="file" webkitdirectory directory multiple aria-label="兼容模式选择目录" hidden>
+                </div>
+                <div id="directoryMemoryNote" class="hint">点击上方按钮选择目录；支持的浏览器会记住目录授权，不支持时会自动使用系统目录选择。</div>
+                <div class="directory-toolbar">
+                    <input id="directoryFilter" type="search" placeholder="按文件名模糊过滤" disabled>
+                    <label><input id="selectVisibleFiles" type="checkbox" disabled> 全选可见</label>
+                    <button id="clearSelectedFiles" class="btn btn-outline btn-small" type="button" disabled>清空选择</button>
+                    <strong id="directorySelectionCount" class="hint">已选 0</strong>
+                </div>
+                <div id="directoryTable" class="directory-table"><div class="empty-note">尚未授权目录</div></div>
+            </div>
+            <div class="panel">
+                <div class="panel-title"><h2>比对策略与执行</h2></div>
+                <div id="searchStrategy"></div>
+                <div class="run-bar">
+                    <button id="searchRunButton" class="btn btn-primary" type="button">分析已选文件</button>
+                    <button id="searchCancelButton" class="btn btn-outline" type="button" disabled>取消</button>
+                </div>
+                <div id="searchProgressPanel" class="progress-panel" hidden>
+                    <div class="progress-head"><span id="searchProgressText">准备中</span><span id="searchProgressPercent">0%</span></div>
+                    <div class="progress-track"><div id="searchProgressBar" class="progress-fill"></div></div>
+                </div>
+            </div>
+            <div id="searchResultSection" class="result-section" hidden>
+                <div class="section-header"><h2>搜索批次结果</h2><div class="btn-row"><button class="btn btn-outline btn-small" type="button" data-export-csv="search">导出 Excel（CSV）</button><button class="btn btn-muted btn-small" type="button" data-export-html="search">导出 HTML 报告</button></div></div>
+                <div id="searchSummaryBox"></div>
+                <div class="section-header"><h2>逐样本 NT / AA 对齐详情</h2></div><div id="searchDetailsBox"></div>
+            </div>
+        </section>
+
+        <section id="view-library" class="view" hidden>
+            <div class="page-heading"><h1>酶库管理</h1><p>同名 DNA 与 AA 模板可并存；编辑和删除均以“模板名 + 类型”作为唯一定位条件。</p></div>
+            <div class="module-stack">
+                <div class="panel">
+                    <div class="panel-title"><h2 id="libraryFormTitle">新增模板</h2><button id="libraryResetButton" class="btn btn-outline btn-small" type="button">清空 / 新增</button></div>
+                    <div class="inline-fields">
+                        <div class="field"><label for="libraryName">模板名称</label><input id="libraryName" type="text"></div>
+                        <div class="field"><label for="libraryCategory">分类</label><div class="category-combobox"><input id="libraryCategory" type="text" placeholder="输入新分类或从已有分类中选择"><button id="libraryCategoryButton" class="category-picker-button" type="button" aria-label="展开已有分类" aria-expanded="false">▾</button><div id="libraryCategoryOptions" class="choice-popover" hidden></div></div></div>
+                    </div>
+                    <div class="field"><label for="libraryType">序列类型</label><select id="libraryType"><option value="dna">DNA</option><option value="aa">AA</option></select></div>
+                    <div class="field"><label for="librarySequence">模板序列</label><textarea id="librarySequence" placeholder="粘贴模板序列"></textarea></div>
+                    <button id="librarySaveButton" class="btn btn-success" type="button">保存新模板</button>
+                </div>
+                <div class="panel">
+                    <div class="panel-title"><h2>模板列表</h2><span id="libraryCount" class="hint">0 个</span></div>
+                    <div class="library-toolbar"><input id="libraryFilter" type="search" placeholder="搜索名称、分类或类型"><button id="libraryReloadButton" class="btn btn-outline btn-small" type="button">刷新</button></div>
+                    <div id="libraryList" class="template-list"></div>
+                </div>
+                <div class="panel">
+                    <div class="panel-title"><h2>序列相似搜索</h2><span class="step-badge">TOP 5</span></div>
+                    <div class="field"><label for="librarySearchSeq">查询序列</label><textarea id="librarySearchSeq" placeholder="粘贴 DNA 或 AA 序列"></textarea></div>
+                    <div class="field"><label for="librarySearchType">查询类型</label><select id="librarySearchType"><option value="">请选择序列类型</option><option value="dna">DNA</option><option value="aa">AA</option></select><div class="hint">请明确选择类型，避免仅由 A/C/G/T 等字母组成的短蛋白被误判为 DNA。</div></div>
+                    <button id="librarySearchButton" class="btn btn-primary" type="button">搜索相似模板</button>
+                    <div id="librarySearchProgress" class="progress-panel" hidden><div class="progress-head"><span>正在搜索模板库</span><span>Top 5</span></div><div class="progress-track"><div class="progress-fill indeterminate"></div></div></div>
+                </div>
+                <div id="librarySearchResultPanel" class="panel" hidden>
+                    <div class="panel-title"><h2>相似模板结果</h2><span id="libraryDetectedType" class="hint"></span></div>
+                    <div id="librarySearchResults"></div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <div id="sampleDetailModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sampleDetailModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header"><h2 id="sampleDetailModalTitle">样本比对详情</h2><button id="sampleDetailModalClose" class="modal-close" type="button" aria-label="关闭样本详情">×</button></div>
+            <div id="sampleDetailModalBody" class="modal-body"></div>
+        </div>
+    </div>
+    <div id="ntDetailModal" class="modal-backdrop nt-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="ntDetailModalTitle" hidden>
+        <div class="modal-card">
+            <div class="modal-header"><h2 id="ntDetailModalTitle">核苷酸比对</h2><button id="ntDetailModalClose" class="modal-close" type="button" aria-label="关闭核苷酸详情">×</button></div>
+            <div id="ntDetailModalBody" class="modal-body"></div>
+        </div>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+    <script>
+        "use strict";
+
+        const API_BASE = window.location.protocol === "file:" ? "http://127.0.0.1:8000" : "";
+        const QUALITY_THRESHOLD = 20;
+        const SUPPORTED_EXTENSIONS = [".seq", ".fasta", ".fa", ".fas", ".fna", ".txt", ".ab1", ".abi"];
+        const state = {
+            templates: [],
+            activeView: "home",
+            standard: { files: [], results: [], running: false, controller: null, cancelRequested: false },
+            quick: { file: null, results: [], running: false, controller: null },
+            search: { directoryFiles: [], selected: new Set(), visible: [], results: [], running: false, controller: null, cancelRequested: false, directoryHandle: null },
+            library: { editing: null, searching: false, searchPayload: null }
+        };
+        let toastTimer = null;
+        const enhancedSelects = new WeakMap();
+        const popoverHideTimers = new WeakMap();
+        const modalHideTimers = new WeakMap();
+        let lastSampleModalOpener = null;
+        let lastNtModalOpener = null;
+
+        const byId = id => document.getElementById(id);
+        const clearNode = node => node.replaceChildren();
+        const make = (tag, className, text) => {
+            const node = document.createElement(tag);
+            if (className) node.className = className;
+            if (text !== undefined && text !== null) node.textContent = String(text);
+            return node;
+        };
+
+        function showChoicePopover(popover, trigger) {
+            window.clearTimeout(popoverHideTimers.get(popover));
+            popover.hidden = false;
+            trigger?.setAttribute("aria-expanded", "true");
+            window.requestAnimationFrame(() => popover.classList.add("is-open"));
+        }
+
+        function hideChoicePopover(popover, trigger) {
+            if (!popover || popover.hidden) return;
+            popover.classList.remove("is-open");
+            trigger?.setAttribute("aria-expanded", "false");
+            window.clearTimeout(popoverHideTimers.get(popover));
+            const timer = window.setTimeout(() => {
+                if (!popover.classList.contains("is-open")) popover.hidden = true;
+            }, 230);
+            popoverHideTimers.set(popover, timer);
+        }
+
+        function closeChoicePopovers(except = null) {
+            document.querySelectorAll(".choice-popover").forEach(popover => {
+                if (popover !== except) hideChoicePopover(popover, popover.previousElementSibling);
+            });
+            document.querySelectorAll(".choice-trigger[aria-expanded='true'], #libraryCategoryButton[aria-expanded='true']").forEach(button => {
+                if (!except || button.nextElementSibling !== except) button.setAttribute("aria-expanded", "false");
+            });
+        }
+
+        function showModal(modal, opener) {
+            window.clearTimeout(modalHideTimers.get(modal));
+            modal.hidden = false;
+            document.body.style.overflow = "hidden";
+            window.requestAnimationFrame(() => {
+                modal.classList.add("is-open");
+                modal.querySelector(".modal-close")?.focus();
+            });
+            return opener;
+        }
+
+        function hideModal(modal, opener) {
+            if (!modal || modal.hidden) return;
+            modal.classList.remove("is-open");
+            window.clearTimeout(modalHideTimers.get(modal));
+            const timer = window.setTimeout(() => {
+                if (!modal.classList.contains("is-open")) modal.hidden = true;
+                if (!document.querySelector(".modal-backdrop.is-open")) document.body.style.overflow = "";
+                opener?.focus();
+            }, 250);
+            modalHideTimers.set(modal, timer);
+        }
+
+        function enhanceSelect(select) {
+            if (!select || !select.parentNode) return null;
+            const existing = enhancedSelects.get(select);
+            if (existing) {
+                existing.refresh();
+                return existing;
+            }
+
+            const wrapper = make("div", "choice-select");
+            select.parentNode.insertBefore(wrapper, select);
+            wrapper.appendChild(select);
+            select.classList.add("native-choice-select");
+
+            const trigger = make("button", "choice-trigger");
+            trigger.type = "button";
+            trigger.setAttribute("aria-expanded", "false");
+            const popover = make("div", "choice-popover");
+            popover.hidden = true;
+            const grid = make("div", "choice-popover-grid");
+            popover.appendChild(grid);
+            wrapper.append(trigger, popover);
+
+            const sync = () => {
+                const selected = select.selectedOptions[0];
+                trigger.textContent = selected?.textContent || "请选择";
+                trigger.disabled = select.disabled;
+                grid.querySelectorAll(".choice-option").forEach(button => {
+                    button.classList.toggle("selected", button.dataset.value === select.value);
+                });
+            };
+            const refresh = () => {
+                clearNode(grid);
+                Array.from(select.options).forEach(option => {
+                    const button = make("button", "choice-option", option.textContent || "未命名选项");
+                    button.type = "button";
+                    button.dataset.value = option.value;
+                    button.disabled = option.disabled;
+                    button.addEventListener("click", () => {
+                        select.value = option.value;
+                        select.dispatchEvent(new Event("change", { bubbles: true }));
+                        hideChoicePopover(popover, trigger);
+                        trigger.focus();
+                    });
+                    grid.appendChild(button);
+                });
+                sync();
+            };
+            trigger.addEventListener("click", event => {
+                event.stopPropagation();
+                if (trigger.disabled) return;
+                const willOpen = popover.hidden || !popover.classList.contains("is-open");
+                closeChoicePopovers(willOpen ? popover : null);
+                if (willOpen) {
+                    showChoicePopover(popover, trigger);
+                    window.setTimeout(() => popover.querySelector(".choice-option.selected, .choice-option")?.focus(), 40);
+                } else hideChoicePopover(popover, trigger);
+            });
+            popover.addEventListener("click", event => event.stopPropagation());
+            select.addEventListener("change", sync);
+            const widget = { refresh, sync, trigger, popover };
+            enhancedSelects.set(select, widget);
+            refresh();
+            return widget;
+        }
+
+        function refreshChoiceSelect(select) {
+            return enhanceSelect(select);
+        }
+
+        function showToast(message, type = "") {
+            const toast = byId("toast");
+            toast.textContent = message;
+            toast.className = `toast ${type}`.trim();
+            toast.hidden = false;
+            window.clearTimeout(toastTimer);
+            toastTimer = window.setTimeout(() => { toast.hidden = true; }, 4200);
+        }
+
+        function showView(viewName) {
+            const target = byId(`view-${viewName}`) ? viewName : "home";
+            document.querySelectorAll(".view").forEach(view => { view.hidden = view.id !== `view-${target}`; });
+            document.querySelectorAll(".nav-btn").forEach(button => button.classList.toggle("active", button.dataset.view === target));
+            state.activeView = target;
+            window.scrollTo({ top: 0, behavior: "smooth" });
+        }
+
+        function templateKey(template) {
+            return JSON.stringify([String(template.name || ""), Boolean(template.is_aa)]);
+        }
+
+        function findTemplateByKey(key) {
+            return state.templates.find(template => templateKey(template) === key) || null;
+        }
+
+        function templateLabel(template) {
+            return `[${template.category || "默认酶库"}] ${template.name} · ${template.is_aa ? "AA" : "DNA"}`;
+        }
+
+        function fillTemplateSelect(select, preserveValue = true, templates = state.templates) {
+            const previous = preserveValue ? select.value : "";
+            clearNode(select);
+            if (!templates.length) {
+                const option = make("option", "", "暂无模板");
+                option.value = "";
+                select.appendChild(option);
+                select.disabled = true;
+                refreshChoiceSelect(select);
+                return;
+            }
+            select.disabled = false;
+            templates.forEach(template => {
+                const option = make("option", "", templateLabel(template));
+                option.value = templateKey(template);
+                select.appendChild(option);
+            });
+            if (Array.from(select.options).some(option => option.value === previous)) select.value = previous;
+            refreshChoiceSelect(select);
+        }
+
+        function syncQuickExistingTemplates() {
+            const category = byId("quickExistingCategory").value;
+            const templates = state.templates.filter(template => (template.category || "默认酶库") === category);
+            fillTemplateSelect(byId("quickExistingTemplate"), true, templates);
+        }
+
+        function fillQuickExistingCategories() {
+            const select = byId("quickExistingCategory");
+            const previous = select.value;
+            clearNode(select);
+            const categories = [...new Set(state.templates.map(template => template.category || "默认酶库"))]
+                .sort((a, b) => a.localeCompare(b, "zh-CN"));
+            categories.forEach(category => {
+                const option = make("option", "", category);
+                option.value = category;
+                select.appendChild(option);
+            });
+            select.disabled = !categories.length;
+            if (categories.includes(previous)) select.value = previous;
+            refreshChoiceSelect(select);
+            syncQuickExistingTemplates();
+        }
+
+        function renderStrategy(moduleName) {
+            const host = byId(`${moduleName}Strategy`);
+            const previousMode = host.querySelector("[data-role='mode']")?.value || "all";
+            const previousCategory = host.querySelector("[data-role='category']")?.value || "";
+            const previousTemplate = host.querySelector("[data-role='template']")?.value || "";
+            clearNode(host);
+
+            const modeField = make("div", "field");
+            const modeLabel = make("label", "", "匹配范围");
+            const mode = make("select");
+            mode.dataset.role = "mode";
+            [["all", "跨库全局自动匹配"], ["category", "指定分类智能匹配"], ["template", "指定单一模板"]].forEach(([value, label]) => {
+                const option = make("option", "", label); option.value = value; mode.appendChild(option);
+            });
+            mode.value = previousMode;
+            modeField.append(modeLabel, mode);
+
+            const categoryField = make("div", "field");
+            categoryField.dataset.role = "category-field";
+            const categoryLabel = make("label", "", "模板分类");
+            const category = make("select");
+            category.dataset.role = "category";
+            const categories = [...new Set(state.templates.map(item => item.category || "默认酶库"))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+            categories.forEach(name => { const option = make("option", "", name); option.value = name; category.appendChild(option); });
+            if (categories.includes(previousCategory)) category.value = previousCategory;
+            categoryField.append(categoryLabel, category);
+
+            const templateField = make("div", "field");
+            templateField.dataset.role = "template-field";
+            const templateLabelNode = make("label", "", "指定模板");
+            const templateSelect = make("select");
+            templateSelect.dataset.role = "template";
+            fillTemplateSelect(templateSelect, false);
+            if (Array.from(templateSelect.options).some(option => option.value === previousTemplate)) templateSelect.value = previousTemplate;
+            templateField.append(templateLabelNode, templateSelect);
+
+            const sync = () => {
+                categoryField.hidden = mode.value !== "category";
+                templateField.hidden = mode.value !== "template";
+            };
+            mode.addEventListener("change", sync);
+            host.append(modeField, categoryField, templateField);
+            enhanceSelect(mode);
+            enhanceSelect(category);
+            enhanceSelect(templateSelect);
+            sync();
+        }
+
+        function getStrategyPayload(moduleName) {
+            const host = byId(`${moduleName}Strategy`);
+            const mode = host.querySelector("[data-role='mode']")?.value || "all";
+            if (mode === "category") {
+                const category = host.querySelector("[data-role='category']")?.value;
+                if (!category) throw new Error("当前模板库没有可选分类");
+                return { manual_wt_name: "auto", target_category: category };
+            }
+            if (mode === "template") {
+                const key = host.querySelector("[data-role='template']")?.value;
+                const template = findTemplateByKey(key);
+                if (!template) throw new Error("请选择有效模板");
+                return {
+                    manual_wt_name: template.name,
+                    manual_wt_is_aa: Boolean(template.is_aa),
+                    target_category: template.category || "默认酶库"
+                };
+            }
+            return { manual_wt_name: "auto", target_category: "all" };
+        }
+
+        async function readResponseMessage(response) {
+            const text = await response.text();
+            if (!text) return `HTTP ${response.status}`;
+            try {
+                const data = JSON.parse(text);
+                if (typeof data.detail === "string") return data.detail;
+                if (Array.isArray(data.detail)) return data.detail.map(item => item.msg || JSON.stringify(item)).join("；");
+                return data.message || data.error || text;
+            } catch (_) {
+                return text.slice(0, 500);
+            }
+        }
+
+        async function requestJson(url, options = {}) {
+            const response = await fetch(API_BASE + url, options);
+            if (!response.ok) throw new Error(await readResponseMessage(response));
+            let data;
+            try { data = await response.json(); }
+            catch (_) { throw new Error("服务器返回了无法解析的 JSON"); }
+            if (data && data.status === "error") throw new Error(data.message || "请求失败");
+            return data;
+        }
+
+        async function loadTemplates() {
+            try {
+                const data = await requestJson("/api/templates");
+                if (!Array.isArray(data)) throw new Error("模板接口未返回数组");
+                state.templates = data.slice().sort((a, b) => {
+                    const categoryOrder = String(a.category || "").localeCompare(String(b.category || ""), "zh-CN");
+                    return categoryOrder || String(a.name || "").localeCompare(String(b.name || ""), "zh-CN") || Number(a.is_aa) - Number(b.is_aa);
+                });
+                byId("homeTemplateCount").textContent = `${state.templates.length} 个本地模板已就绪`;
+                renderStrategy("standard");
+                renderStrategy("search");
+                fillQuickExistingCategories();
+                renderLibraryList();
+                renderCategoryOptions();
+            } catch (error) {
+                byId("homeTemplateCount").textContent = "模板库连接失败";
+                showToast(`模板库加载失败：${error.message}`, "error");
+            }
+        }
+
+        function isSupportedFile(file) {
+            const lower = file.name.toLowerCase();
+            return SUPPORTED_EXTENSIONS.some(extension => lower.endsWith(extension));
+        }
+
+        function isChromatogramName(name) {
+            return /\.(ab1|abi)$/i.test(name || "");
+        }
+
+        function formatBytes(size) {
+            if (size < 1024) return `${size} B`;
+            if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+            return `${(size / 1024 / 1024).toFixed(1)} MB`;
+        }
+
+        function arrayBufferToBase64(buffer) {
+            const bytes = new Uint8Array(buffer);
+            let binary = "";
+            const chunkSize = 0x8000;
+            for (let i = 0; i < bytes.length; i += chunkSize) binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+            return btoa(binary);
+        }
+
+        async function fileToPayload(file, useRelativePath = false, relativePath = "") {
+            const isAb1 = isChromatogramName(file.name);
+            const seq = isAb1 ? arrayBufferToBase64(await file.arrayBuffer()) : await file.text();
+            return {
+                file_name: useRelativePath ? (relativePath || file.webkitRelativePath || file.name) : file.name,
+                seq,
+                is_ab1: isAb1
+            };
+        }
+
+        function renderStandardFiles() {
+            const host = byId("standardFileList");
+            clearNode(host);
+            if (!state.standard.files.length) {
+                host.appendChild(make("div", "empty-note", "尚未选择测序文件"));
+                return;
+            }
+            state.standard.files.forEach((file, index) => {
+                const row = make("div", "file-item");
+                const name = make("span", "file-item-name", file.name);
+                name.title = file.name;
+                const meta = make("span", "file-meta", formatBytes(file.size));
+                const remove = make("button", "btn btn-outline btn-small", "移除");
+                remove.type = "button";
+                remove.addEventListener("click", () => { state.standard.files.splice(index, 1); renderStandardFiles(); });
+                row.append(name, meta, remove);
+                host.appendChild(row);
+            });
+        }
+
+        function setBatchBusy(moduleName, busy) {
+            state[moduleName].running = busy;
+            byId(`${moduleName}RunButton`).disabled = busy;
+            byId(`${moduleName}CancelButton`).disabled = !busy;
+        }
+
+        function setProgress(moduleName, percent, message, done = false) {
+            const panel = byId(`${moduleName}ProgressPanel`);
+            const bar = byId(`${moduleName}ProgressBar`);
+            panel.hidden = false;
+            const safePercent = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+            bar.style.width = `${safePercent}%`;
+            bar.classList.toggle("done", done);
+            byId(`${moduleName}ProgressPercent`).textContent = `${Math.round(safePercent)}%`;
+            byId(`${moduleName}ProgressText`).textContent = message;
+        }
+
+        function cancelBatch(moduleName) {
+            state[moduleName].cancelRequested = true;
+            state[moduleName].controller?.abort();
+        }
+
+        async function parseNdjsonResponse(response, moduleName) {
+            if (!response.ok) throw new Error(await readResponseMessage(response));
+            if (!response.body) throw new Error("浏览器未获得流式响应正文");
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder("utf-8");
+            let buffer = "";
+            let finished = false;
+            let finalResults = null;
+            const incrementalResults = [];
+
+            const handleLine = rawLine => {
+                let line = rawLine.trim();
+                if (!line || line.startsWith(":")) return;
+                if (line.startsWith("data:")) line = line.slice(5).trim();
+                let event;
+                try { event = JSON.parse(line); }
+                catch (_) { throw new Error(`流式响应包含无效 JSON：${line.slice(0, 120)}`); }
+                if (event.type === "error") throw new Error(event.message || "分析引擎返回错误");
+                if (event.type === "start") setProgress(moduleName, 12, `任务已启动：0 / ${event.total}`);
+                else if (event.type === "progress") {
+                    const total = Number(event.total) || 0;
+                    const completed = Number(event.completed) || 0;
+                    setProgress(moduleName, total ? 12 + completed / total * 88 : 12, `正在分析：${completed} / ${total}`);
+                } else if (event.type === "result" && event.result) incrementalResults.push(event.result);
+                else if (event.type === "finish") {
+                    finished = true;
+                    finalResults = Array.isArray(event.results) ? event.results : incrementalResults;
+                }
+            };
+
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                buffer += decoder.decode(value, { stream: true });
+                const lines = buffer.split(/\r?\n/);
+                buffer = lines.pop() || "";
+                lines.forEach(handleLine);
+            }
+            buffer += decoder.decode();
+            if (buffer.trim()) handleLine(buffer);
+            if (!finished || !Array.isArray(finalResults)) throw new Error("分析流提前中断，未收到 finish 结果");
+            return finalResults;
+        }
+
+        async function executeBatch(moduleName, files, useRelativePath) {
+            if (state[moduleName].running) return;
+            if (!state.templates.length) return showToast("模板库为空，请先在酶库管理中新增模板", "error");
+            if (!files.length) return showToast("请先选择至少一个测序文件", "error");
+            let strategy;
+            try { strategy = getStrategyPayload(moduleName); }
+            catch (error) { return showToast(error.message, "error"); }
+
+            state[moduleName].results = [];
+            byId(`${moduleName}ResultSection`).hidden = true;
+            clearNode(byId(`${moduleName}SummaryBox`));
+            clearNode(byId(`${moduleName}DetailsBox`));
+            setBatchBusy(moduleName, true);
+            state[moduleName].cancelRequested = false;
+            setProgress(moduleName, 0, `正在读取文件：0 / ${files.length}`);
+            try {
+                const testSeqs = [];
+                for (let index = 0; index < files.length; index += 1) {
+                    if (state[moduleName].cancelRequested) throw new DOMException("已取消", "AbortError");
+                    const source = files[index];
+                    const file = source?.file || source;
+                    if (!file) throw new Error(`第 ${index + 1} 个文件不可读取`);
+                    testSeqs.push(await fileToPayload(file, useRelativePath, source?.relativePath || ""));
+                    setProgress(moduleName, (index + 1) / files.length * 12, `正在读取文件：${index + 1} / ${files.length}`);
+                }
+                if (state[moduleName].cancelRequested) throw new DOMException("已取消", "AbortError");
+                const controller = new AbortController();
+                state[moduleName].controller = controller;
+                const response = await fetch(API_BASE + "/api/align", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ test_seqs: testSeqs, ...strategy }),
+                    signal: controller.signal
+                });
+                const results = await parseNdjsonResponse(response, moduleName);
+                state[moduleName].results = results;
+                renderResultSet(moduleName, results);
+                setProgress(moduleName, 100, `分析完成，共 ${results.length} 个结果`, true);
+                showToast("批量分析完成", "success");
+            } catch (error) {
+                const cancelled = error.name === "AbortError" || state[moduleName].cancelRequested;
+                setProgress(moduleName, 0, cancelled ? "任务已取消" : `任务失败：${error.message}`);
+                showToast(cancelled ? "任务已取消" : `分析失败：${error.message}`, cancelled ? "" : "error");
+            } finally {
+                state[moduleName].controller = null;
+                setBatchBusy(moduleName, false);
+            }
+        }
+
+        function resultHasQuality(result) {
+            if (typeof result.has_quality === "boolean") return result.has_quality;
+            if (typeof result.input_has_quality === "boolean") return result.input_has_quality;
+            return isChromatogramName(result.file_name);
+        }
+
+        function formatMutation(mutation) {
+            if (mutation.label) return mutation.label;
+            return `${mutation.wt_char ?? "?"}${mutation.pos ?? "?"}${mutation.mut_char ?? "?"}`;
+        }
+
+        function appendMutationSummary(cell, result) {
+            const aaData = result.aa_data;
+            if (!aaData) {
+                cell.appendChild(make("span", "hint", "无氨基酸结果"));
+                return;
+            }
+            const mutations = Array.isArray(aaData.mutations) ? aaData.mutations : [];
+            if (!mutations.length) {
+                cell.appendChild(make("span", "hint", "完全匹配（无点突变）"));
+                return;
+            }
+            const hasQuality = resultHasQuality(result);
+            mutations.forEach((mutation, index) => {
+                if (index) cell.appendChild(make("span", "mutation-separator", "，"));
+                const quality = Number(mutation.qual);
+                const centerQuality = Number(mutation.center_q);
+                const qualityKnown = Number.isFinite(quality);
+                let className = "mutation-neutral";
+                let title = "纯文本序列，无色谱质量数据";
+                if (hasQuality && qualityKnown) {
+                    className = quality >= QUALITY_THRESHOLD ? "mutation-good" : "mutation-bad";
+                    title = quality >= QUALITY_THRESHOLD
+                        ? `综合质量 Q${quality}：高质量`
+                        : (Number.isFinite(centerQuality) && centerQuality >= QUALITY_THRESHOLD
+                            ? `位点自身 Q${centerQuality}，受邻近低质量影响，综合 Q${quality}`
+                            : `位点综合质量 Q${quality}：低质量`);
+                }
+                const token = make("span", className, formatMutation(mutation));
+                token.title = title;
+                cell.appendChild(token);
+            });
+        }
+
+        function createMutationBanner(result) {
+            const banner = make("div", "detail-mutation-banner");
+            banner.appendChild(make("strong", "", "AA 突变位点："));
+            const values = make("span");
+            appendMutationSummary(values, result);
+            banner.appendChild(values);
+            return banner;
+        }
+
+        function alignmentChunkSize() {
+            const viewportWidth = document.documentElement.clientWidth || window.innerWidth || 980;
+            const contentWidth = Math.min(1160, Math.max(300, viewportWidth - 90));
+            return Math.max(30, Math.min(150, Math.floor((contentWidth - 54) / 7.85)));
+        }
+
+        function createAlignmentView(data, hasQuality = false) {
+            if (!data || typeof data.wt_aligned !== "string" || typeof data.test_aligned !== "string") {
+                return make("div", "empty-note", "无可用对齐数据");
+            }
+            const container = make("div", "alignment-result");
+            const wt = data.wt_aligned;
+            const test = data.test_aligned;
+            const match = typeof data.match_symbols === "string" ? data.match_symbols : "";
+            const qualities = Array.isArray(data.test_qual) ? data.test_qual : [];
+            const length = Math.max(wt.length, test.length, match.length);
+            const chunkSize = alignmentChunkSize();
+            let wtPosition = 1;
+
+            for (let offset = 0; offset < length; offset += chunkSize) {
+                const lineLength = Math.min(chunkSize, length - offset);
+                const block = make("div", "alignment-block");
+                const ruler = Array(lineLength).fill(" ");
+                const wtLine = make("div", "alignment-line");
+                const matchLine = make("div", "alignment-line match-symbol");
+                const testLine = make("div", "alignment-line");
+                wtLine.appendChild(document.createTextNode("WT : "));
+                matchLine.appendChild(document.createTextNode("     "));
+                testLine.appendChild(document.createTextNode("Seq: "));
+
+                for (let local = 0; local < lineLength; local += 1) {
+                    const index = offset + local;
+                    const wtChar = wt[index] || " ";
+                    const testChar = test[index] || " ";
+                    const matchChar = match[index] || " ";
+                    if (wtChar !== "-") {
+                        if (wtPosition === 1 || wtPosition % 10 === 0) {
+                            const label = `${wtPosition}▼`;
+                            const start = local >= label.length - 1 ? local - label.length + 1 : local;
+                            for (let k = 0; k < label.length && start + k < ruler.length; k += 1) ruler[start + k] = label[k];
+                        }
+                        wtPosition += 1;
+                    }
+                    const isMutation = wtChar !== testChar;
+                    const wtToken = make("span", isMutation ? "alignment-mutation" : "", wtChar);
+                    const testQuality = Number(qualities[index]);
+                    const isLow = hasQuality && Number.isFinite(testQuality) && testQuality !== -1 && testQuality < QUALITY_THRESHOLD;
+                    const testClass = isMutation ? (isLow ? "alignment-low-mutation" : "alignment-mutation") : (isLow ? "alignment-low" : "");
+                    const testToken = make("span", testClass, testChar);
+                    if (hasQuality && Number.isFinite(testQuality) && testQuality !== -1) testToken.title = `测序质量 Q${testQuality}`;
+                    wtLine.appendChild(wtToken);
+                    matchLine.appendChild(document.createTextNode(matchChar));
+                    testLine.appendChild(testToken);
+                }
+                block.append(make("div", "alignment-line", `Pos: ${ruler.join("")}`), wtLine, matchLine, testLine);
+                container.appendChild(block);
+            }
+            return container;
+        }
+
+        function createFullDetailContent(result) {
+            const content = make("div", "detail-content");
+            if (result.error) {
+                content.appendChild(make("div", "error-text", result.error));
+                return content;
+            }
+            content.appendChild(createMutationBanner(result));
+            content.appendChild(make("h4", "", "核苷酸比对"));
+            content.appendChild(
+                result.query_is_aa
+                    ? make("div", "empty-note", "待对比序列为 AA，不生成核苷酸比对")
+                    : (result.wt_is_aa
+                        ? make("div", "empty-note", "当前参考为氨基酸模板，跳过核苷酸比对")
+                        : createAlignmentView(result.nt_data, resultHasQuality(result)))
+            );
+            content.appendChild(make("h4", "", "氨基酸比对"));
+            content.appendChild(createAlignmentView(result.aa_data, resultHasQuality(result)));
+            return content;
+        }
+
+        function createInlineResultDetail(result, index) {
+            const detail = make("details", "result-detail");
+            const aaMutations = Array.isArray(result.aa_data?.mutations) ? result.aa_data.mutations : [];
+            const mutationCountLabel = result.aa_data
+                ? (aaMutations.length ? `AA 突变 ${aaMutations.length} 个` : "无 AA 点突变")
+                : "无 AA 结果";
+            const summary = make("summary", "", result.error
+                ? `📄 ${result.file_name || `结果 ${index + 1}`} · 分析失败`
+                : `📄 ${result.file_name || `结果 ${index + 1}`} → ${result.template_name || "未知模板"} · ${result.wt_is_aa ? "AA" : "DNA"}（读码框 ${result.best_frame || "未知"}）· ${mutationCountLabel}`);
+            detail.append(summary, createFullDetailContent(result));
+            return detail;
+        }
+
+        function hasNtAlignment(result) {
+            return !result.error && !result.query_is_aa && !result.wt_is_aa && result.nt_data
+                && typeof result.nt_data.wt_aligned === "string" && typeof result.nt_data.test_aligned === "string";
+        }
+
+        function openNtDetailModal(result, opener) {
+            const modal = byId("ntDetailModal");
+            const body = byId("ntDetailModalBody");
+            lastNtModalOpener = opener;
+            byId("ntDetailModalTitle").textContent = `${result.file_name || "样本"} · 核苷酸比对`;
+            clearNode(body);
+            body.appendChild(createAlignmentView(result.nt_data, resultHasQuality(result)));
+            showModal(modal, opener);
+        }
+
+        function openSampleDetailModal(result, index, opener) {
+            const modal = byId("sampleDetailModal");
+            const body = byId("sampleDetailModalBody");
+            const fileName = result.file_name || `结果 ${index + 1}`;
+            lastSampleModalOpener = opener;
+            byId("sampleDetailModalTitle").textContent = fileName;
+            clearNode(body);
+            if (result.error) {
+                body.appendChild(make("div", "error-text", result.error));
+                showModal(modal, opener);
+                return;
+            }
+            body.appendChild(make("div", "hint", `最佳模板：${result.template_name || "未知模板"}${result.best_frame ? ` · 读码框 ${result.best_frame}` : ""}`));
+            body.appendChild(createMutationBanner(result));
+            const ntButton = make("button", hasNtAlignment(result) ? "btn btn-outline btn-small nt-detail-launch" : "btn btn-small btn-unavailable nt-detail-launch", hasNtAlignment(result) ? "查看核苷酸比对" : "无核苷酸比对结果");
+            ntButton.type = "button";
+            if (hasNtAlignment(result)) ntButton.addEventListener("click", () => openNtDetailModal(result, ntButton));
+            else ntButton.disabled = true;
+            body.appendChild(ntButton);
+            body.appendChild(make("h4", "", "氨基酸比对"));
+            body.appendChild(createAlignmentView(result.aa_data, resultHasQuality(result)));
+            showModal(modal, opener);
+        }
+
+        function enableColumnResize(table) {
+            const headers = Array.from(table.querySelectorAll("thead th"));
+            const initialWidths = [30, 24, 46];
+            headers.forEach((header, index) => {
+                header.style.width = `${initialWidths[index] || 30}%`;
+                const handle = make("span", "column-resizer");
+                handle.setAttribute("aria-hidden", "true");
+                handle.addEventListener("pointerdown", event => {
+                    event.preventDefault();
+                    const startX = event.clientX;
+                    const startWidth = header.getBoundingClientRect().width;
+                    handle.classList.add("is-resizing");
+                    handle.setPointerCapture(event.pointerId);
+                    const move = moveEvent => {
+                        header.style.width = `${Math.max(110, startWidth + moveEvent.clientX - startX)}px`;
+                    };
+                    const stop = () => {
+                        handle.classList.remove("is-resizing");
+                        handle.removeEventListener("pointermove", move);
+                        handle.removeEventListener("pointerup", stop);
+                        handle.removeEventListener("pointercancel", stop);
+                    };
+                    handle.addEventListener("pointermove", move);
+                    handle.addEventListener("pointerup", stop);
+                    handle.addEventListener("pointercancel", stop);
+                });
+                header.appendChild(handle);
+            });
+        }
+
+        function renderResultSet(moduleName, results) {
+            const summaryHost = byId(`${moduleName}SummaryBox`);
+            const detailsHost = byId(`${moduleName}DetailsBox`);
+            clearNode(summaryHost);
+            clearNode(detailsHost);
+            byId(`${moduleName}ResultSection`).hidden = false;
+
+            const tableWrap = make("div", "table-wrap");
+            const table = make("table");
+            table.id = `${moduleName}ResultTable`;
+            const isStandard = moduleName === "standard";
+            if (isStandard) table.classList.add("resizable-table");
+            const head = make("thead");
+            const headRow = make("tr");
+            const headers = isStandard ? ["测序文件", "最佳模板", "氨基酸点突变"] : ["测序文件", "最佳模板", "读码框", "氨基酸点突变"];
+            headers.forEach(label => headRow.appendChild(make("th", "", label)));
+            head.appendChild(headRow);
+            const body = make("tbody");
+            const reportDetails = isStandard ? make("div", "report-only-details") : null;
+            if (reportDetails) reportDetails.hidden = true;
+
+            results.forEach((result, index) => {
+                const safeResult = result && typeof result === "object" ? result : { error: "返回结果为空" };
+                const row = make("tr");
+                const fileName = safeResult.file_name || `结果 ${index + 1}`;
+                const fileCell = make("td");
+                if (isStandard) {
+                    const fileButton = make("button", "file-name-link", fileName);
+                    fileButton.type = "button";
+                    fileButton.title = `查看 ${fileName} 的序列对比结果`;
+                    fileButton.addEventListener("click", () => openSampleDetailModal(safeResult, index, fileButton));
+                    fileCell.appendChild(fileButton);
+                } else {
+                    fileCell.textContent = fileName;
+                }
+                row.appendChild(fileCell);
+                const templateText = safeResult.error
+                    ? (safeResult.template_name || "解析失败")
+                    : (safeResult.template_name ? (isStandard ? safeResult.template_name : `${safeResult.template_name} · ${safeResult.wt_is_aa ? "AA" : "DNA"}`) : "—");
+                row.appendChild(make("td", "", templateText));
+                if (!isStandard) row.appendChild(make("td", "", safeResult.best_frame || "—"));
+                const mutationCell = make("td");
+                if (safeResult.error) mutationCell.appendChild(make("span", "error-text", `⚠ ${safeResult.error}`));
+                else appendMutationSummary(mutationCell, safeResult);
+                row.appendChild(mutationCell);
+                body.appendChild(row);
+
+                if (isStandard) {
+                    reportDetails.appendChild(createInlineResultDetail(safeResult, index));
+                } else {
+                    detailsHost.appendChild(createInlineResultDetail(safeResult, index));
+                }
+            });
+            table.append(head, body);
+            tableWrap.appendChild(table);
+            summaryHost.appendChild(tableWrap);
+            if (isStandard) {
+                enableColumnResize(table);
+                detailsHost.appendChild(reportDetails);
+            }
+        }
+
+        function csvSafeValue(value) {
+            let text = String(value ?? "").replace(/"/g, '""');
+            if (/^[\s]*[=+\-@]/.test(text)) text = `'${text}`;
+            return `"${text}"`;
+        }
+
+        function localDateStamp() {
+            const now = new Date();
+            const pad = value => String(value).padStart(2, "0");
+            return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+        }
+
+        function downloadBlob(content, mime, filename) {
+            const url = URL.createObjectURL(new Blob([content], { type: mime }));
+            const link = make("a");
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+
+        function exportCsv(moduleName) {
+            const table = byId(`${moduleName}ResultTable`);
+            if (!table) return showToast("当前模块没有可导出的结果", "error");
+            const rows = Array.from(table.querySelectorAll("tr")).map(row => Array.from(row.querySelectorAll("th,td")).map(cell => csvSafeValue(cell.innerText)).join(","));
+            downloadBlob(`\uFEFF${rows.join("\r\n")}`, "text/csv;charset=utf-8", `Sanger突变汇总_${localDateStamp()}.csv`);
+        }
+
+        function escapeHtml(value) {
+            return String(value).replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+        }
+
+        function exportHtml(moduleName) {
+            const summary = byId(`${moduleName}SummaryBox`);
+            const details = byId(`${moduleName}DetailsBox`);
+            if (!summary || !details || !summary.childElementCount) return showToast("当前模块没有可导出的结果", "error");
+            const summaryClone = summary.cloneNode(true);
+            const detailsClone = details.cloneNode(true);
+            summaryClone.querySelectorAll(".column-resizer").forEach(item => item.remove());
+            summaryClone.querySelectorAll(".file-name-link").forEach(item => item.replaceWith(document.createTextNode(item.textContent || "")));
+            detailsClone.querySelectorAll(".report-only-details").forEach(item => { item.hidden = false; });
+            detailsClone.querySelectorAll("details").forEach(item => { item.open = true; });
+            const title = `Sanger比对报告_${localDateStamp()}`;
+            const styles = `<style>body{font-family:Arial,"Microsoft YaHei",sans-serif;max-width:1200px;margin:24px auto;color:#243b53}table{width:100%;border-collapse:collapse}th,td{padding:9px;border:1px solid #d7e2ec;text-align:left}th{color:#fff;background:#1a668f}.mutation-good{color:#17845b;font-weight:bold}.mutation-neutral{font-weight:bold}.mutation-bad,.error-text{color:#c43d4b;font-weight:bold;border-bottom:2px solid #df761f}details{margin:12px 0;border:1px solid #d7e2ec;border-radius:8px}summary{padding:11px;background:#edf4f8;font-weight:bold}.detail-content{padding:12px}.alignment-result{padding:13px;overflow:auto;border-radius:7px;color:#b8c7d1;background:#17212b;font:13px/1.55 Consolas,monospace}.alignment-block{margin-bottom:12px;white-space:pre}.match-symbol{color:#63d184}.alignment-mutation{color:#ff6b78;font-weight:bold}.alignment-low{border-bottom:2px solid #d7b431}.alignment-low-mutation{color:#ff6b78;font-weight:bold;border-bottom:2px solid #ff8b32}.empty-note{color:#627d98}</style>`;
+            const html = `<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width"><title>${escapeHtml(title)}</title>${styles}</head><body><h1>${escapeHtml(title)}</h1><p>生成时间：${escapeHtml(new Date().toLocaleString("zh-CN"))}</p>${summaryClone.outerHTML}<h2>NT / AA 对齐详情</h2>${detailsClone.outerHTML}</body></html>`;
+            downloadBlob(html, "text/html;charset=utf-8", `${title}.html`);
+        }
+
+        function syncQuickTemplateSource() {
+            const pasted = byId("quickTemplateSource").value === "paste";
+            byId("quickExistingFields").hidden = pasted;
+            byId("quickPasteFields").hidden = !pasted;
+        }
+
+        function setQuickBusy(busy) {
+            state.quick.running = busy;
+            byId("quickRunButton").disabled = busy;
+            byId("quickCancelButton").disabled = !busy;
+            byId("quickProgressPanel").hidden = !busy;
+        }
+
+        function getQuickTemplate() {
+            if (byId("quickTemplateSource").value === "existing") {
+                const template = findTemplateByKey(byId("quickExistingTemplate").value);
+                if (!template) throw new Error("请选择已有模板");
+                return { name: template.name, seq: template.seq, is_aa: Boolean(template.is_aa), category: template.category || "默认酶库" };
+            }
+            const seq = byId("quickTemplateSeq").value.trim();
+            if (!seq) throw new Error("请粘贴临时模板序列");
+            return { name: "临时模板", seq, is_aa: byId("quickTemplateType").value === "aa", category: "快速比对" };
+        }
+
+        async function runQuickAlignment() {
+            if (state.quick.running) return;
+            let template;
+            try { template = getQuickTemplate(); }
+            catch (error) { return showToast(error.message, "error"); }
+            state.quick.results = [];
+            byId("quickResultSection").hidden = true;
+            clearNode(byId("quickSummaryBox"));
+            clearNode(byId("quickDetailsBox"));
+            setQuickBusy(true);
+            try {
+                const queryIsAa = byId("quickQueryType").value === "aa";
+                let testSeq;
+                if (state.quick.file) {
+                    if (queryIsAa && isChromatogramName(state.quick.file.name)) {
+                        throw new Error("AB1/ABI 色谱文件只能作为 DNA 待对比序列");
+                    }
+                    testSeq = await fileToPayload(state.quick.file);
+                }
+                else {
+                    const seq = byId("quickQuerySeq").value.trim();
+                    if (!seq) throw new Error("请粘贴待对比序列或选择文件");
+                    testSeq = { file_name: queryIsAa ? "粘贴查询.faa" : "粘贴查询.seq", seq, is_ab1: false };
+                }
+                const controller = new AbortController();
+                state.quick.controller = controller;
+                const result = await requestJson("/api/quick-align", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ template, test_seq: testSeq, query_is_aa: queryIsAa }),
+                    signal: controller.signal
+                });
+                state.quick.results = [result];
+                renderResultSet("quick", [result]);
+                showToast("快速比对完成", "success");
+            } catch (error) {
+                const cancelled = error.name === "AbortError";
+                showToast(cancelled ? "快速比对已取消" : `快速比对失败：${error.message}`, cancelled ? "" : "error");
+            } finally {
+                state.quick.controller = null;
+                setQuickBusy(false);
+            }
+        }
+
+        function directoryFileId(file, relativePath, index) {
+            return `${relativePath || file.webkitRelativePath || file.name}\u0000${file.size}\u0000${file.lastModified}\u0000${index}`;
+        }
+
+        function setDirectoryEntries(entries, directoryLabel = "") {
+            const supported = entries.filter(entry => isSupportedFile(entry.file));
+            state.search.directoryFiles = supported.map((entry, index) => {
+                const relativePath = entry.relativePath || entry.file.webkitRelativePath || entry.file.name;
+                return { file: entry.file, relativePath, id: directoryFileId(entry.file, relativePath, index) };
+            });
+            state.search.selected = new Set();
+            byId("directoryFilter").disabled = !supported.length;
+            byId("directoryFilter").value = "";
+            byId("directoryMemoryNote").textContent = directoryLabel
+                ? `当前目录：${directoryLabel}；找到 ${supported.length} 个支持的序列文件，默认不选中。`
+                : `找到 ${supported.length} 个支持的序列文件，默认不选中。`;
+            renderDirectoryFiles();
+        }
+
+        function openDirectoryDatabase() {
+            return new Promise((resolve, reject) => {
+                if (!window.indexedDB) return reject(new Error("当前浏览器不支持目录记忆"));
+                const request = indexedDB.open("SeqAnalyzerDirectoryStore", 1);
+                request.onupgradeneeded = () => request.result.createObjectStore("handles");
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error || new Error("无法打开目录记忆数据库"));
+            });
+        }
+
+        async function storeDirectoryHandle(handle) {
+            const database = await openDirectoryDatabase();
+            await new Promise((resolve, reject) => {
+                const transaction = database.transaction("handles", "readwrite");
+                transaction.objectStore("handles").put(handle, "last-directory");
+                transaction.oncomplete = resolve;
+                transaction.onerror = () => reject(transaction.error);
+            });
+            database.close();
+        }
+
+        async function loadDirectoryHandle() {
+            const database = await openDirectoryDatabase();
+            const handle = await new Promise((resolve, reject) => {
+                const request = database.transaction("handles", "readonly").objectStore("handles").get("last-directory");
+                request.onsuccess = () => resolve(request.result || null);
+                request.onerror = () => reject(request.error);
+            });
+            database.close();
+            return handle;
+        }
+
+        async function collectDirectoryEntries(directoryHandle) {
+            const entries = [];
+            const walk = async (handle, prefix) => {
+                for await (const [name, child] of handle.entries()) {
+                    const relativePath = `${prefix}/${name}`;
+                    if (child.kind === "directory") await walk(child, relativePath);
+                    else if (SUPPORTED_EXTENSIONS.some(extension => name.toLocaleLowerCase().endsWith(extension))) {
+                        entries.push({ file: await child.getFile(), relativePath });
+                        if (entries.length % 250 === 0) {
+                            byId("directoryMemoryNote").textContent = `正在读取 ${directoryHandle.name}：已发现 ${entries.length} 个序列文件…`;
+                            await new Promise(resolve => window.setTimeout(resolve, 0));
+                        }
+                    }
+                }
+            };
+            await walk(directoryHandle, directoryHandle.name);
+            return entries;
+        }
+
+        async function scanRememberedDirectory(handle) {
+            byId("directoryPickerButton").disabled = true;
+            byId("directoryRestoreButton").disabled = true;
+            byId("directoryMemoryNote").textContent = `正在读取目录：${handle.name}…`;
+            try {
+                const entries = await collectDirectoryEntries(handle);
+                state.search.directoryHandle = handle;
+                setDirectoryEntries(entries, handle.name);
+                byId("directoryRestoreButton").hidden = true;
+            } finally {
+                byId("directoryPickerButton").disabled = false;
+                byId("directoryRestoreButton").disabled = false;
+            }
+        }
+
+        async function chooseRememberedDirectory() {
+            if (typeof window.showDirectoryPicker !== "function") {
+                byId("directoryInput").click();
+                return;
+            }
+            try {
+                const handle = await window.showDirectoryPicker({ mode: "read" });
+                await storeDirectoryHandle(handle);
+                await scanRememberedDirectory(handle);
+            } catch (error) {
+                if (error.name !== "AbortError") showToast(`目录读取失败：${error.message}`, "error");
+            }
+        }
+
+        async function prepareRememberedDirectory() {
+            if (typeof window.showDirectoryPicker !== "function") {
+                byId("directoryPickerButton").textContent = "选择目录（兼容模式）";
+                return;
+            }
+            try {
+                const handle = await loadDirectoryHandle();
+                if (!handle) return;
+                state.search.directoryHandle = handle;
+                const permission = await handle.queryPermission({ mode: "read" });
+                if (permission === "granted") await scanRememberedDirectory(handle);
+                else {
+                    byId("directoryRestoreButton").hidden = false;
+                    byId("directoryRestoreButton").textContent = `重新打开上次目录：${handle.name}`;
+                    byId("directoryMemoryNote").textContent = `已记住目录 ${handle.name}，点击按钮重新授权。`;
+                }
+            } catch (_) {
+                byId("directoryMemoryNote").textContent = "可选择目录并在此浏览器中记住，下次启动时会优先恢复。";
+            }
+        }
+
+        async function restoreRememberedDirectory() {
+            const handle = state.search.directoryHandle;
+            if (!handle) return chooseRememberedDirectory();
+            try {
+                const permission = await handle.requestPermission({ mode: "read" });
+                if (permission !== "granted") throw new Error("未获得目录读取权限");
+                await scanRememberedDirectory(handle);
+            } catch (error) {
+                if (error.name !== "AbortError") showToast(`无法恢复目录：${error.message}`, "error");
+            }
+        }
+
+        function fuzzyNameMatch(name, query) {
+            const source = name.toLocaleLowerCase();
+            const target = query.trim().toLocaleLowerCase();
+            return !target || source.includes(target);
+        }
+
+        function renderDirectoryFiles() {
+            const query = byId("directoryFilter").value;
+            state.search.visible = state.search.directoryFiles.filter(entry => fuzzyNameMatch(entry.file.name, query));
+            const host = byId("directoryTable");
+            clearNode(host);
+            if (!state.search.directoryFiles.length) {
+                host.appendChild(make("div", "empty-note", "尚未授权目录"));
+            } else if (!state.search.visible.length) {
+                host.appendChild(make("div", "empty-note", "没有符合筛选条件的测序文件"));
+            } else {
+                const fragment = document.createDocumentFragment();
+                state.search.visible.forEach(entry => {
+                    const row = make("div", "directory-row");
+                    const checkbox = make("input");
+                    checkbox.type = "checkbox";
+                    checkbox.checked = state.search.selected.has(entry.id);
+                    checkbox.addEventListener("change", () => {
+                        if (checkbox.checked) state.search.selected.add(entry.id); else state.search.selected.delete(entry.id);
+                        updateDirectorySelectionState();
+                    });
+                    const name = make("span", "directory-name", entry.relativePath || entry.file.name);
+                    name.title = entry.relativePath || entry.file.name;
+                    row.append(checkbox, name, make("span", "file-meta", new Date(entry.file.lastModified).toLocaleString("zh-CN")), make("span", "file-meta", formatBytes(entry.file.size)));
+                    fragment.appendChild(row);
+                });
+                host.appendChild(fragment);
+            }
+            updateDirectorySelectionState();
+        }
+
+        function updateDirectorySelectionState() {
+            const visibleIds = state.search.visible.map(entry => entry.id);
+            const selectedVisible = visibleIds.filter(id => state.search.selected.has(id)).length;
+            const selectAll = byId("selectVisibleFiles");
+            selectAll.disabled = !visibleIds.length;
+            selectAll.checked = Boolean(visibleIds.length) && selectedVisible === visibleIds.length;
+            selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+            byId("clearSelectedFiles").disabled = !state.search.selected.size;
+            byId("directorySelectionCount").textContent = `已选 ${state.search.selected.size} / ${state.search.directoryFiles.length}`;
+        }
+
+        function renderCategoryOptions() {
+            const popover = byId("libraryCategoryOptions");
+            clearNode(popover);
+            const grid = make("div", "choice-popover-grid");
+            const categories = [...new Set(state.templates.map(template => template.category || "默认酶库"))].sort((a, b) => a.localeCompare(b, "zh-CN"));
+            categories.forEach(category => {
+                const option = make("button", "choice-option", category);
+                option.type = "button";
+                option.addEventListener("click", () => {
+                    byId("libraryCategory").value = category;
+                    hideChoicePopover(popover, byId("libraryCategoryButton"));
+                    byId("libraryCategory").focus();
+                });
+                grid.appendChild(option);
+            });
+            if (!categories.length) grid.appendChild(make("div", "hint", "暂无已有分类，可直接输入新分类"));
+            popover.appendChild(grid);
+        }
+
+        function renderLibraryList() {
+            const host = byId("libraryList");
+            if (!host) return;
+            const query = byId("libraryFilter")?.value.trim().toLocaleLowerCase() || "";
+            const filtered = state.templates.filter(template => {
+                const haystack = `${template.name} ${template.category || "默认酶库"} ${template.is_aa ? "aa 蛋白质" : "dna 核苷酸"}`.toLocaleLowerCase();
+                return !query || haystack.includes(query);
+            });
+            byId("libraryCount").textContent = `${filtered.length} / ${state.templates.length} 个`;
+            clearNode(host);
+            if (!filtered.length) {
+                host.appendChild(make("div", "empty-note", "没有匹配的模板"));
+                return;
+            }
+            filtered.forEach(template => {
+                const card = make("div", "template-card");
+                const info = make("div");
+                info.appendChild(make("div", "template-name", template.name));
+                const meta = make("div", "hint");
+                meta.append(make("span", "badge", template.is_aa ? "AA" : "DNA"), document.createTextNode(`${template.category || "默认酶库"} · ${String(template.seq || "").replace(/\s/g, "").length} 字符`));
+                info.appendChild(meta);
+                const preview = make("div", "sequence-preview", String(template.seq || "").replace(/\s+/g, " ").slice(0, 120));
+                preview.title = String(template.seq || "");
+                info.appendChild(preview);
+                const actions = make("div", "btn-row");
+                const edit = make("button", "btn btn-outline btn-small", "编辑"); edit.type = "button";
+                edit.addEventListener("click", () => beginEditTemplate(template));
+                const remove = make("button", "btn btn-danger btn-small", "删除"); remove.type = "button";
+                remove.addEventListener("click", () => deleteTemplate(template));
+                actions.append(edit, remove);
+                card.append(info, actions);
+                host.appendChild(card);
+            });
+        }
+
+        function resetLibraryForm() {
+            state.library.editing = null;
+            byId("libraryFormTitle").textContent = "新增模板";
+            byId("librarySaveButton").textContent = "保存新模板";
+            byId("libraryName").value = "";
+            byId("libraryCategory").value = "";
+            byId("libraryType").value = "dna";
+            refreshChoiceSelect(byId("libraryType"));
+            byId("librarySequence").value = "";
+        }
+
+        function beginEditTemplate(template) {
+            state.library.editing = { original_name: template.name, original_is_aa: Boolean(template.is_aa) };
+            byId("libraryFormTitle").textContent = `编辑模板：${template.name}（${template.is_aa ? "AA" : "DNA"}）`;
+            byId("librarySaveButton").textContent = "保存修改";
+            byId("libraryName").value = template.name;
+            byId("libraryCategory").value = template.category || "默认酶库";
+            byId("libraryType").value = template.is_aa ? "aa" : "dna";
+            refreshChoiceSelect(byId("libraryType"));
+            byId("librarySequence").value = template.seq || "";
+            showView("library");
+            byId("libraryName").focus();
+        }
+
+        async function saveLibraryTemplate() {
+            const template = {
+                name: byId("libraryName").value.trim(),
+                seq: byId("librarySequence").value.trim(),
+                is_aa: byId("libraryType").value === "aa",
+                category: byId("libraryCategory").value.trim()
+            };
+            if (!template.name || !template.category || !template.seq) return showToast("模板名称、分类和序列不能为空", "error");
+            const button = byId("librarySaveButton");
+            button.disabled = true;
+            try {
+                if (state.library.editing) {
+                    await requestJson("/api/templates", {
+                        method: "PUT", headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ ...state.library.editing, template })
+                    });
+                    showToast("模板修改已保存", "success");
+                } else {
+                    await requestJson("/api/templates", {
+                        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(template)
+                    });
+                    showToast("模板已新增", "success");
+                }
+                resetLibraryForm();
+                await loadTemplates();
+            } catch (error) {
+                showToast(`保存失败：${error.message}`, "error");
+            } finally { button.disabled = false; }
+        }
+
+        async function deleteTemplate(template) {
+            if (!window.confirm(`确认删除“${template.name}”（${template.is_aa ? "AA" : "DNA"}）？`)) return;
+            try {
+                await requestJson(`/api/templates/${encodeURIComponent(template.name)}?is_aa=${template.is_aa ? "true" : "false"}`, { method: "DELETE" });
+                if (state.library.editing && state.library.editing.original_name === template.name && state.library.editing.original_is_aa === Boolean(template.is_aa)) resetLibraryForm();
+                await loadTemplates();
+                showToast("模板已删除", "success");
+            } catch (error) { showToast(`删除失败：${error.message}`, "error"); }
+        }
+
+        function formatIdentity(value) {
+            const number = Number(value);
+            if (!Number.isFinite(number)) return "—";
+            return `${(number <= 1 ? number * 100 : number).toFixed(1)}%`;
+        }
+
+        function renderLibrarySearchResults(payload) {
+            const panel = byId("librarySearchResultPanel");
+            const host = byId("librarySearchResults");
+            const results = (Array.isArray(payload) ? payload : (Array.isArray(payload.results) ? payload.results : [])).slice(0, 5);
+            state.library.searchPayload = payload;
+            panel.hidden = false;
+            byId("libraryDetectedType").textContent = payload && !Array.isArray(payload) && payload.query_is_aa !== undefined
+                ? `查询判定：${payload.query_is_aa ? "AA" : "DNA"}` : "";
+            clearNode(host);
+            if (!results.length) {
+                host.appendChild(make("div", "empty-note", "未找到相似模板"));
+                return;
+            }
+            results.forEach((item, index) => {
+                const template = item.template && typeof item.template === "object" ? item.template : item;
+                const alignment = item.alignment || item.aa_data || item.nt_data || item;
+                const card = make("div", "search-hit");
+                card.appendChild(make("h4", "", `#${index + 1} ${template.name || item.template_name || "未命名模板"}`));
+                const resultIsAa = template.is_aa ?? item.template_is_aa ?? item.is_aa ?? false;
+                const metaParts = [template.category || item.category || "默认酶库", resultIsAa ? "AA" : "DNA"];
+                if (item.identity !== undefined) metaParts.push(`一致度 ${formatIdentity(item.identity)}`);
+                if (item.score !== undefined) metaParts.push(`得分 ${Number(item.score).toFixed(1)}`);
+                if (item.best_frame) metaParts.push(`方向 / 帧 ${item.best_frame}`);
+                card.appendChild(make("div", "search-hit-meta", metaParts.join(" · ")));
+                card.appendChild(createAlignmentView({
+                    wt_aligned: alignment.wt_aligned,
+                    match_symbols: alignment.match_symbols,
+                    test_aligned: alignment.test_aligned
+                }));
+                host.appendChild(card);
+            });
+        }
+
+        async function runLibrarySearch() {
+            if (state.library.searching) return;
+            const seq = byId("librarySearchSeq").value.trim();
+            if (!seq) return showToast("请先粘贴查询序列", "error");
+            const typeValue = byId("librarySearchType").value;
+            if (typeValue !== "dna" && typeValue !== "aa") return showToast("请选择查询序列是 DNA 还是 AA", "error");
+            const isAa = typeValue === "aa";
+            byId("librarySearchResultPanel").hidden = true;
+            clearNode(byId("librarySearchResults"));
+            state.library.searching = true;
+            byId("librarySearchButton").disabled = true;
+            byId("librarySearchProgress").hidden = false;
+            try {
+                const payload = await requestJson("/api/library-search", {
+                    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ seq, is_aa: isAa, limit: 5 })
+                });
+                renderLibrarySearchResults(payload);
+            } catch (error) { showToast(`相似搜索失败：${error.message}`, "error"); }
+            finally {
+                state.library.searching = false;
+                byId("librarySearchButton").disabled = false;
+                byId("librarySearchProgress").hidden = true;
+            }
+        }
+
+        function bindEvents() {
+            document.addEventListener("click", () => closeChoicePopovers());
+            document.addEventListener("keydown", event => {
+                if (event.key !== "Escape") return;
+                if (byId("ntDetailModal").classList.contains("is-open")) hideModal(byId("ntDetailModal"), lastNtModalOpener);
+                else if (byId("sampleDetailModal").classList.contains("is-open")) hideModal(byId("sampleDetailModal"), lastSampleModalOpener);
+                else closeChoicePopovers();
+            });
+            byId("sampleDetailModalClose").addEventListener("click", () => hideModal(byId("sampleDetailModal"), lastSampleModalOpener));
+            byId("ntDetailModalClose").addEventListener("click", () => hideModal(byId("ntDetailModal"), lastNtModalOpener));
+            byId("sampleDetailModal").addEventListener("click", event => {
+                if (event.target === event.currentTarget) hideModal(event.currentTarget, lastSampleModalOpener);
+            });
+            byId("ntDetailModal").addEventListener("click", event => {
+                if (event.target === event.currentTarget) hideModal(event.currentTarget, lastNtModalOpener);
+            });
+            document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", () => showView(button.dataset.view)));
+            document.querySelectorAll("[data-export-csv]").forEach(button => button.addEventListener("click", () => exportCsv(button.dataset.exportCsv)));
+            document.querySelectorAll("[data-export-html]").forEach(button => button.addEventListener("click", () => exportHtml(button.dataset.exportHtml)));
+
+            byId("standardFileInput").addEventListener("change", event => {
+                state.standard.files = Array.from(event.target.files).filter(isSupportedFile);
+                event.target.value = "";
+                renderStandardFiles();
+            });
+            byId("standardRunButton").addEventListener("click", () => executeBatch("standard", state.standard.files, false));
+            byId("standardCancelButton").addEventListener("click", () => cancelBatch("standard"));
+
+            byId("quickTemplateSource").addEventListener("change", syncQuickTemplateSource);
+            byId("quickExistingCategory").addEventListener("change", syncQuickExistingTemplates);
+            byId("quickFileInput").addEventListener("change", event => {
+                const file = event.target.files[0] || null;
+                state.quick.file = file && isSupportedFile(file) ? file : null;
+                byId("quickFileNote").textContent = state.quick.file ? `${state.quick.file.name} · ${formatBytes(state.quick.file.size)}` : "未选择文件";
+                byId("quickClearFileButton").hidden = !state.quick.file;
+            });
+            byId("quickClearFileButton").addEventListener("click", () => {
+                state.quick.file = null;
+                byId("quickFileInput").value = "";
+                byId("quickFileNote").textContent = "未选择文件";
+                byId("quickClearFileButton").hidden = true;
+                byId("quickQuerySeq").focus();
+            });
+            byId("quickRunButton").addEventListener("click", runQuickAlignment);
+            byId("quickCancelButton").addEventListener("click", () => state.quick.controller?.abort());
+
+            byId("directoryInput").addEventListener("change", event => {
+                const files = Array.from(event.target.files).filter(isSupportedFile);
+                setDirectoryEntries(files.map(file => ({ file, relativePath: file.webkitRelativePath || file.name })), event.target.files[0]?.webkitRelativePath?.split("/")[0] || "兼容模式目录");
+                if (event.target.files.length && !files.length) showToast("所选目录中没有支持的测序文件", "error");
+            });
+            byId("directoryPickerButton").addEventListener("click", chooseRememberedDirectory);
+            byId("directoryRestoreButton").addEventListener("click", restoreRememberedDirectory);
+            byId("directoryFilter").addEventListener("input", renderDirectoryFiles);
+            byId("selectVisibleFiles").addEventListener("change", event => {
+                state.search.visible.forEach(entry => {
+                    if (event.target.checked) state.search.selected.add(entry.id); else state.search.selected.delete(entry.id);
+                });
+                renderDirectoryFiles();
+            });
+            byId("clearSelectedFiles").addEventListener("click", () => {
+                state.search.selected.clear();
+                renderDirectoryFiles();
+            });
+            byId("searchRunButton").addEventListener("click", () => {
+                const selectedEntries = state.search.directoryFiles.filter(entry => state.search.selected.has(entry.id));
+                executeBatch("search", selectedEntries, true);
+            });
+            byId("searchCancelButton").addEventListener("click", () => cancelBatch("search"));
+
+            byId("libraryFilter").addEventListener("input", renderLibraryList);
+            byId("libraryReloadButton").addEventListener("click", loadTemplates);
+            byId("libraryResetButton").addEventListener("click", resetLibraryForm);
+            byId("librarySaveButton").addEventListener("click", saveLibraryTemplate);
+            byId("librarySearchButton").addEventListener("click", runLibrarySearch);
+            byId("libraryCategoryButton").addEventListener("click", event => {
+                event.stopPropagation();
+                const popover = byId("libraryCategoryOptions");
+                const willOpen = popover.hidden || !popover.classList.contains("is-open");
+                closeChoicePopovers(willOpen ? popover : null);
+                if (willOpen) showChoicePopover(popover, event.currentTarget);
+                else hideChoicePopover(popover, event.currentTarget);
+            });
+            byId("libraryCategoryOptions").addEventListener("click", event => event.stopPropagation());
+
+            let resizeTimer = null;
+            window.addEventListener("resize", () => {
+                window.clearTimeout(resizeTimer);
+                resizeTimer = window.setTimeout(() => {
+                    ["standard", "quick", "search"].forEach(moduleName => {
+                        if (state[moduleName].results.length && !byId(`${moduleName}ResultSection`).hidden) {
+                            renderResultSet(moduleName, state[moduleName].results);
+                        }
+                    });
+                    if (state.library.searchPayload && !byId("librarySearchResultPanel").hidden) {
+                        renderLibrarySearchResults(state.library.searchPayload);
+                    }
+                }, 180);
+            });
+        }
+
+        document.addEventListener("DOMContentLoaded", () => {
+            document.querySelectorAll("select").forEach(enhanceSelect);
+            bindEvents();
+            syncQuickTemplateSource();
+            renderStandardFiles();
+            renderDirectoryFiles();
+            resetLibraryForm();
+            loadTemplates();
+            prepareRememberedDirectory();
+        });
+    </script>
+</body>
+</html>

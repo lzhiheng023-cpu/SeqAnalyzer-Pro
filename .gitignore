@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# PyInstaller and generated binaries
+build/
+dist/
+_build_output*/
+*.exe
+*.msi
+*.spec.bak
+
+# Local application database: never commit real enzyme sequences
+templates.json
+templates.json.*
+!examples/synthetic_template.json
+
+# Raw sequencing data: never commit real sample files
+*.ab1
+*.abi
+*.seq
+*.fasta
+*.fa
+*.fas
+*.fna
+
+# Local backups and work folders
+源码备份_*/
+备份，别动/
+.agents/
+.codex/
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,34 @@
+name: Public repository checks
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Compile Python source
+        run: python -m py_compile main.py
+
+      - name: Run artificial-data tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check repository data policy
+        run: python scripts/validate_public_repo.py
+
+      - name: Validate PyInstaller build
+        run: python -m PyInstaller --noconfirm --clean SeqAnalyzer_Pro.spec
