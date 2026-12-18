@@ -18,6 +18,8 @@ _build_output*/
 # Local application database: never commit real enzyme sequences
 templates.json
 templates.json.*
+key_mutants.json
+key_mutants.json.*
 !examples/synthetic_template.json
 
 # Raw sequencing data: never commit real sample files

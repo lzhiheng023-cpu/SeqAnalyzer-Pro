@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN_NAMES = {
     "templates.json",
     "templates.json.bak",
+    "key_mutants.json",
+    "key_mutants.json.bak",
 }
 FORBIDDEN_SUFFIXES = {
     ".ab1",

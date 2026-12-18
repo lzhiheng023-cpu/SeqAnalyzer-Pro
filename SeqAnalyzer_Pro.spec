@@ -5,7 +5,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[('index.html', '.')],
+    datas=[('index.html', '.'), ('feature-library.json', '.')],
     hiddenimports=['fastapi', 'uvicorn', 'pydantic', 'Bio'],
     hookspath=[],
     hooksconfig={},

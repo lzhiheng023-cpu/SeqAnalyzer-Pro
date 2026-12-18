@@ -9,12 +9,18 @@ import time
 import threading
 import webbrowser
 import socket
+import uuid
+import zipfile
+import posixpath
 import multiprocessing
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape as xml_escape, quoteattr as xml_quoteattr
+from datetime import datetime, timezone
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import wraps
 from typing import List, Optional
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
@@ -42,13 +48,17 @@ else:
     RESOURCE_DIR = BASE_DIR
 
 DB_FILE = os.path.join(BASE_DIR, "templates.json")
+KEY_MUTANTS_FILE = os.path.join(BASE_DIR, "key_mutants.json")
 HTML_FILE = os.path.join(RESOURCE_DIR, "index.html")
+FEATURE_LIBRARY_FILE = os.path.join(RESOURCE_DIR, "feature-library.json")
 DB_LOCK = threading.RLock()
+KEY_MUTANTS_LOCK = threading.RLock()
 DEFAULT_SERVER_PORT = 8000
 MAX_PORT_ATTEMPTS = 20
 
 print(f"[*] 软件运行根目录锁定为: {BASE_DIR}")
 print(f"[*] 数据库文件锁定为: {DB_FILE}")
+print(f"[*] 关键突变体记录文件锁定为: {KEY_MUTANTS_FILE}")
 print(f"[*] 界面资源文件锁定为: {HTML_FILE}")
 
 @app.get("/")
@@ -126,11 +136,115 @@ def with_db_lock(func):
             return func(*args, **kwargs)
     return wrapper
 
+def load_key_mutants():
+    with KEY_MUTANTS_LOCK:
+        if not os.path.exists(KEY_MUTANTS_FILE):
+            return []
+        try:
+            with open(KEY_MUTANTS_FILE, "r", encoding="utf-8") as f:
+                content = f.read().strip()
+                if not content:
+                    return []
+                data = json.loads(content)
+                if not isinstance(data, list):
+                    raise ValueError("关键突变体记录顶层必须是数组")
+                return [item for item in data if isinstance(item, dict)]
+        except json.JSONDecodeError:
+            print("[!] key_mutants.json 文件内容损坏；原文件会保留，写入前会生成 .bak 备份。")
+            return []
+        except Exception as e:
+            print(f"[!] 读取关键突变体记录发生未知错误: {e}")
+            return []
+
+def save_key_mutants(data):
+    with KEY_MUTANTS_LOCK:
+        temp_path = None
+        try:
+            db_dir = os.path.dirname(KEY_MUTANTS_FILE)
+            os.makedirs(db_dir, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=db_dir,
+                prefix=".key_mutants-", suffix=".tmp", delete=False
+            ) as temp_file:
+                temp_path = temp_file.name
+                json.dump(data, temp_file, ensure_ascii=False, indent=4)
+                temp_file.flush()
+                os.fsync(temp_file.fileno())
+            if os.path.exists(KEY_MUTANTS_FILE):
+                shutil.copy2(KEY_MUTANTS_FILE, KEY_MUTANTS_FILE + ".bak")
+            os.replace(temp_path, KEY_MUTANTS_FILE)
+            temp_path = None
+            return True
+        except Exception as e:
+            print(f"[!] 写入关键突变体记录失败: {e}")
+            return False
+        finally:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.unlink(temp_path)
+                except OSError:
+                    pass
+
+def with_key_mutants_lock(func):
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        with KEY_MUTANTS_LOCK:
+            return func(*args, **kwargs)
+    return wrapper
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
 class Template(BaseModel):
     name: str
     seq: str
     is_aa: bool
     category: str = "默认酶库"
+
+class TemplateAaInput(BaseModel):
+    seq: str
+    is_aa: bool
+
+class KeyMutationInput(BaseModel):
+    position: int = Field(ge=1)
+    wt: str
+    mut: str
+    codon: str = ""
+    modified_nt_seq: str = ""
+
+class LinkedResultInput(BaseModel):
+    file_name: str
+    source: str = ""
+    template_name: str = ""
+    wt_is_aa: bool = False
+    best_frame: str = ""
+    has_quality: bool = False
+    query_is_aa: bool = False
+    nt_data: Optional[dict] = None
+    aa_data: Optional[dict] = None
+
+class KeyMutantInput(BaseModel):
+    name: str
+    category: str
+    template_name: str
+    template_is_aa: bool = True
+    aa_sequence: str = ""
+    mutations: List[KeyMutationInput] = Field(default_factory=list)
+
+class PlasmidFeatureDetectInput(BaseModel):
+    sequence: str
+    topology: str = "circular"
+    plasmid_type: Optional[str] = "generic"
+
+class PlasmidCompareInput(BaseModel):
+    sequence: str
+    topology: str = "circular"
+    template: Template
+    preferred_candidate_id: Optional[str] = None
+
+class XlsxImportInput(BaseModel):
+    file_name: str = ""
+    content_base64: str
 
 class TestSequence(BaseModel):
     file_name: str
@@ -159,6 +273,8 @@ class LibrarySearchInput(BaseModel):
     limit: int = Field(default=10, ge=1, le=100)
 
 AUTO_ALIGN_IDENTITY_THRESHOLD = 0.70
+DNA_SEARCH_ALPHABET = set("ACGTRYSWKMBDHVNU")
+AA_SEARCH_ALPHABET = set("ABCDEFGHIKLMNPQRSTVWXYZBJOU")
 
 @app.get("/api/templates")
 def get_templates():
@@ -299,6 +415,186 @@ def delete_template(name: str, is_aa: Optional[bool] = None):
         }
     )
 
+@app.post("/api/template-aa")
+def get_template_aa_sequence(payload: TemplateAaInput):
+    seq = clean_sequence(payload.seq)
+    if not seq:
+        raise HTTPException(status_code=400, detail="模板序列为空。")
+    if payload.is_aa:
+        return {"aa_sequence": seq, "length": len(seq)}
+    try:
+        aa_seq = translate_dna(seq, 0)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"aa_sequence": aa_seq, "length": len(aa_seq)}
+
+def resolve_enzyme_aa_sequence(template_name: str, template_is_aa: bool) -> str:
+    for item in load_db():
+        if item.get("name") == template_name and bool(item.get("is_aa")) == bool(template_is_aa):
+            seq = clean_sequence(item.get("seq", ""))
+            if not seq:
+                return ""
+            if template_is_aa:
+                return seq
+            try:
+                return translate_dna(seq, 0)
+            except ValueError:
+                return ""
+    return ""
+
+def build_linked_result(payload: LinkedResultInput) -> dict:
+    record = payload.model_dump()
+    record["id"] = uuid.uuid4().hex
+    record["linked_at"] = now_iso()
+    return record
+
+@app.get("/api/key-mutants")
+def get_key_mutants():
+    return load_key_mutants()
+
+@app.post("/api/key-mutants")
+@with_key_mutants_lock
+def create_key_mutant(payload: KeyMutantInput):
+    name = payload.name.strip()
+    category = payload.category.strip()
+    template_name = payload.template_name.strip()
+    if not name or not category or not template_name:
+        raise HTTPException(status_code=422, detail="突变体名称、所属酶库和具体基因模板不能为空。")
+
+    data = load_key_mutants()
+    if any(item.get("name") == name for item in data):
+        return JSONResponse(
+            status_code=409,
+            content={
+                "status": "error",
+                "code": "key_mutant_conflict",
+                "message": f"已存在同名的关键突变体：{name}"
+            }
+        )
+
+    aa_sequence = payload.aa_sequence.strip().upper()
+    if not aa_sequence:
+        aa_sequence = resolve_enzyme_aa_sequence(template_name, payload.template_is_aa)
+    if aa_sequence and any(
+        mutation.position > len(aa_sequence) for mutation in payload.mutations
+    ):
+        raise HTTPException(status_code=422, detail="突变位点超出氨基酸序列长度。")
+
+    timestamp = now_iso()
+    record = {
+        "id": uuid.uuid4().hex,
+        "name": name,
+        "category": category,
+        "template_name": template_name,
+        "template_is_aa": bool(payload.template_is_aa),
+        "aa_sequence": aa_sequence,
+        "mutations": [mutation.model_dump() for mutation in payload.mutations],
+        "linked_results": [],
+        "created_at": timestamp,
+        "updated_at": timestamp,
+    }
+    data.append(record)
+    if not save_key_mutants(data):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "code": "key_mutant_write_failed",
+                "message": "写入关键突变体记录失败，可能是权限受限。"
+            }
+        )
+    return record
+
+@app.delete("/api/key-mutants/{mutant_id}")
+@with_key_mutants_lock
+def delete_key_mutant(mutant_id: str):
+    data = load_key_mutants()
+    remaining = [item for item in data if item.get("id") != mutant_id]
+    if len(remaining) == len(data):
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "error",
+                "code": "key_mutant_not_found",
+                "message": "找不到要删除的关键突变体。"
+            }
+        )
+    if not save_key_mutants(remaining):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "code": "key_mutant_write_failed",
+                "message": "删除关键突变体失败，写入权限受限。"
+            }
+        )
+    return {"status": "success"}
+
+@app.post("/api/key-mutants/{mutant_id}/links")
+@with_key_mutants_lock
+def link_key_mutant_result(mutant_id: str, payload: LinkedResultInput):
+    data = load_key_mutants()
+    target = next((item for item in data if item.get("id") == mutant_id), None)
+    if target is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "error",
+                "code": "key_mutant_not_found",
+                "message": "找不到要关联的关键突变体。"
+            }
+        )
+    target.setdefault("linked_results", []).append(build_linked_result(payload))
+    target["updated_at"] = now_iso()
+    if not save_key_mutants(data):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "code": "key_mutant_write_failed",
+                "message": "保存测序结果关联失败，写入权限受限。"
+            }
+        )
+    return target
+
+@app.delete("/api/key-mutants/{mutant_id}/links/{link_id}")
+@with_key_mutants_lock
+def unlink_key_mutant_result(mutant_id: str, link_id: str):
+    data = load_key_mutants()
+    target = next((item for item in data if item.get("id") == mutant_id), None)
+    if target is None:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "error",
+                "code": "key_mutant_not_found",
+                "message": "找不到要操作的关键突变体。"
+            }
+        )
+    links = target.get("linked_results", [])
+    remaining = [link for link in links if link.get("id") != link_id]
+    if len(remaining) == len(links):
+        return JSONResponse(
+            status_code=404,
+            content={
+                "status": "error",
+                "code": "linked_result_not_found",
+                "message": "找不到要取消关联的测序结果。"
+            }
+        )
+    target["linked_results"] = remaining
+    target["updated_at"] = now_iso()
+    if not save_key_mutants(data):
+        return JSONResponse(
+            status_code=500,
+            content={
+                "status": "error",
+                "code": "key_mutant_write_failed",
+                "message": "取消测序结果关联失败，写入权限受限。"
+            }
+        )
+    return target
+
 def clean_sequence(raw_input: str) -> str:
     raw_input = raw_input.strip()
     if raw_input.startswith(">"):
@@ -312,6 +608,9 @@ def clean_sequence(raw_input: str) -> str:
         return "".join(filter(str.isalpha, raw_input)).upper()
 
 def translate_dna(dna_seq: str, frame: int = 0) -> str:
+    invalid_chars = "".join(sorted(set(dna_seq) - DNA_SEARCH_ALPHABET))
+    if invalid_chars:
+        raise ValueError(f"序列含有非 DNA 字符: {invalid_chars}")
     trimmed_seq = dna_seq[frame:]
     pad_len = len(trimmed_seq) % 3
     if pad_len != 0: trimmed_seq += "N" * (3 - pad_len)
@@ -476,6 +775,16 @@ def process_single_seq(test_item, templates, is_auto_mode, manual_wt_name, targe
         current_test_dna = clean_sequence(seq_data)
         current_test_qual = [40] * len(current_test_dna)
 
+    if not current_test_dna:
+        return {"file_name": file_name, "error": "待测序列为空，无法进行比对。"}
+
+    invalid_test_chars = "".join(sorted(set(current_test_dna) - DNA_SEARCH_ALPHABET))
+    if invalid_test_chars:
+        return {
+            "file_name": file_name,
+            "error": f"待测序列不是有效的 DNA 序列，含有非 DNA 字符: {invalid_test_chars}。AA 查询请使用“快速比对”。"
+        }
+
     best_item_score = -9999
     best_item_identity = 0.0
     best_item_template_result = None
@@ -492,8 +801,24 @@ def process_single_seq(test_item, templates, is_auto_mode, manual_wt_name, targe
     if not templates_to_try:
         return {"file_name": file_name, "error": "所选酶库内没有任何模板，无法匹配。"}
 
+    skipped_templates = 0
+    attempted_templates = 0
     for template in templates_to_try:
         wt_clean = clean_sequence(template["seq"])
+        if not wt_clean:
+            skipped_templates += 1
+            print(f"[!] 跳过空模板 {template.get('name', '<unnamed>')}")
+            continue
+        if not template["is_aa"]:
+            invalid_wt_chars = "".join(sorted(set(wt_clean) - DNA_SEARCH_ALPHABET))
+            if invalid_wt_chars:
+                skipped_templates += 1
+                print(
+                    f"[!] 跳过无效 DNA 模板 {template.get('name', '<unnamed>')}: "
+                    f"含有非 DNA 字符 {invalid_wt_chars}"
+                )
+                continue
+        attempted_templates += 1
         current_result = {
             "file_name": file_name,
             "template_name": template["name"],
@@ -549,6 +874,7 @@ def process_single_seq(test_item, templates, is_auto_mode, manual_wt_name, targe
                         "test_qual": nt_qual_aligned,
                         "mutations": extract_mutations(nt_wt, nt_test, nt_qual_aligned)
                     }
+                    current_result["nt_strand"] = "+" if orientation == "forward" else "-"
                     current_identity = calculate_identity(nt_wt, nt_test)
 
                 wt_aa = translate_dna(wt_dna, frame=0)
@@ -567,6 +893,18 @@ def process_single_seq(test_item, templates, is_auto_mode, manual_wt_name, targe
                         sign = "+" if orientation == 'forward' else "-"
                         current_result["best_frame"] = f"{sign}{frame + 1}"
             current_max_score = current_max_nt_score
+            if current_result.get("nt_data"):
+                frame_label = str(current_result.get("best_frame", ""))
+                frame_index = 0
+                best_sign = ""
+                if len(frame_label) == 2 and frame_label[0] in "+-" and frame_label[1] in "123":
+                    best_sign = frame_label[0]
+                    frame_index = int(frame_label[1]) - 1
+                nt_strand = current_result.get("nt_strand", "+")
+                if best_sign and best_sign != nt_strand:
+                    current_result["nt_frame_offset"] = (len(current_test_dna) - frame_index) % 3
+                else:
+                    current_result["nt_frame_offset"] = frame_index
 
         if is_auto_mode and current_identity < AUTO_ALIGN_IDENTITY_THRESHOLD:
             continue
@@ -576,16 +914,31 @@ def process_single_seq(test_item, templates, is_auto_mode, manual_wt_name, targe
             best_item_identity = current_identity
             best_item_template_result = current_result
 
-    if is_auto_mode and best_item_template_result is None:
-         return {
-             "file_name": file_name,
-             "template_name": "匹配失败",
-             "error": "相似度过低 (一致度不足 70%)，非同源序列。请核实文件或手动指定模板。"
-         }
+    if best_item_template_result is None:
+        if is_auto_mode:
+            if attempted_templates == 0:
+                return {
+                    "file_name": file_name,
+                    "template_name": "匹配失败",
+                    "error": "所选酶库内没有有效的 DNA/AA 模板，请检查模板类型标记和序列内容。"
+                }
+            return {
+                "file_name": file_name,
+                "template_name": "匹配失败",
+                "error": "相似度过低 (一致度不足 70%)，非同源序列。请核实文件或手动指定模板。"
+            }
+        if skipped_templates:
+            return {
+                "file_name": file_name,
+                "template_name": manual_wt_name or "",
+                "error": "指定模板不是有效的 DNA 序列（类型标记有误或含有非 DNA 字符），无法进行比对。"
+            }
+        return {
+            "file_name": file_name,
+            "template_name": manual_wt_name or "",
+            "error": "未能完成指定模板的比对。"
+        }
     return best_item_template_result
-
-DNA_SEARCH_ALPHABET = set("ACGTRYSWKMBDHVNU")
-AA_SEARCH_ALPHABET = set("ABCDEFGHIKLMNPQRSTVWXYZBJOU")
 
 def infer_query_is_aa(cleaned_seq: str) -> bool:
     """仅在请求未显式给出 is_aa 时使用。
@@ -810,6 +1163,1356 @@ def alignment_stream_generator(data: BatchSequenceInput):
 @app.post("/api/align")
 def perform_alignment(data: BatchSequenceInput):
     return StreamingResponse(alignment_stream_generator(data), media_type="application/x-ndjson")
+
+PLASMID_START_CODONS = {"ATG", "GTG", "TTG"}
+PLASMID_STOP_CODONS = {"TAA", "TAG", "TGA"}
+PLASMID_BASE_COMPLEMENT = {
+    "A": "T", "T": "A", "U": "A", "C": "G", "G": "C",
+    "R": "Y", "Y": "R", "S": "S", "W": "W", "K": "M", "M": "K",
+    "B": "V", "V": "B", "D": "H", "H": "D", "N": "N"
+}
+_FEATURE_LIBRARY_CACHE = None
+PLASMID_TYPE_PROFILES = {
+    "pet22b": {
+        "label": "pET-22b(+)",
+        "allowed_names": {
+            "T7 promoter", "lac operator", "T7 terminator", "lacI",
+            "lacI promoter", "rop", "AmpR", "AmpR promoter",
+            "pBR322 ori", "f1/M13 ori", "6xHis"
+        }
+    }
+}
+
+def reverse_complement_seq(sequence: str) -> str:
+    return "".join(
+        PLASMID_BASE_COMPLEMENT.get(base, "N")
+        for base in reversed(sequence.upper())
+    )
+
+def normalize_plasmid_topology(topology: Optional[str]) -> str:
+    value = (topology or "circular").strip().lower()
+    if value not in {"circular", "linear"}:
+        raise HTTPException(status_code=400, detail="拓扑结构必须是 circular 或 linear。")
+    return value
+
+def normalize_plasmid_dna(sequence: str) -> str:
+    cleaned = clean_sequence(sequence or "").replace("U", "T")
+    if not cleaned:
+        raise HTTPException(status_code=400, detail="质粒序列为空。")
+    invalid = "".join(sorted(set(cleaned) - DNA_SEARCH_ALPHABET))
+    if invalid:
+        raise HTTPException(status_code=400, detail=f"质粒序列含有非 DNA 字符: {invalid}")
+    return cleaned
+
+def circular_slice(sequence: str, start: int, length: int) -> str:
+    if length <= 0:
+        return ""
+    total = len(sequence)
+    if total == 0:
+        return ""
+    start %= total
+    if start + length <= total:
+        return sequence[start:start + length]
+    extended = sequence + sequence
+    return extended[start:start + length]
+
+def load_feature_library() -> List[dict]:
+    global _FEATURE_LIBRARY_CACHE
+    if _FEATURE_LIBRARY_CACHE is None:
+        try:
+            with open(FEATURE_LIBRARY_FILE, "r", encoding="utf-8") as handle:
+                data = json.load(handle)
+            parts = data.get("parts", []) if isinstance(data, dict) else data
+            _FEATURE_LIBRARY_CACHE = [
+                part for part in parts
+                if isinstance(part, dict) and part.get("name")
+            ]
+        except Exception as exc:
+            print(f"[!] 读取质粒特征库失败: {exc}")
+            _FEATURE_LIBRARY_CACHE = []
+    return _FEATURE_LIBRARY_CACHE
+
+def _hit_segments(start0: int, length: int, total: int, topology: str) -> List[dict]:
+    if topology == "circular" and start0 + length > total:
+        first_len = total - start0
+        return [
+            {"start": start0 + 1, "end": total},
+            {"start": 1, "end": length - first_len}
+        ]
+    return [{"start": start0 + 1, "end": start0 + length}]
+
+def _make_feature(part: dict, start0_forward: int, length: int, strand: str,
+                  identity: float, method: str, total: int, topology: str) -> dict:
+    start0_forward %= total
+    segments = _hit_segments(start0_forward, length, total, topology)
+    end_position = segments[-1]["end"] if segments else start0_forward + length
+    hit = {
+        "name": part.get("name", "未命名特征"),
+        "type": part.get("type", "misc_feature"),
+        "category": part.get("category", ""),
+        "start": start0_forward + 1,
+        "end": end_position,
+        "strand": strand,
+        "length": length,
+        "identity": round(float(identity), 4),
+        "match_method": method,
+        "segments": segments,
+        "detected": True,
+        "accession": part.get("accession", ""),
+        "location": part.get("location", ""),
+        "note": part.get("note", "")
+    }
+    hit["_segment_of"] = part.get("segmentOf") or []
+    hit["_overlap_part"] = part.get("overlapPart")
+    return hit
+
+def _find_dna_matches(part_seq: str, target_ext: str, total: int,
+                      topology: str, max_mismatches: int) -> List[tuple]:
+    part_len = len(part_seq)
+    if part_len == 0 or part_len > total:
+        return []
+    found = {}
+    if part_len < 30 or max_mismatches <= 0:
+        position = target_ext.find(part_seq)
+        while position != -1:
+            if topology == "circular":
+                if position < total:
+                    found[position] = 0
+            elif position + part_len <= total:
+                found[position] = 0
+            position = target_ext.find(part_seq, position + 1)
+        return list(found.items())
+    anchor_len = min(12, part_len)
+    offsets = sorted({
+        0,
+        max(0, part_len // 4),
+        max(0, part_len // 2),
+        max(0, (3 * part_len) // 4),
+        max(0, part_len - anchor_len)
+    })
+    candidates = set()
+    for offset in offsets:
+        anchor = part_seq[offset:offset + anchor_len]
+        position = target_ext.find(anchor)
+        while position != -1:
+            candidate = position - offset
+            if topology == "circular":
+                if candidate < 0:
+                    candidate += total
+                if 0 <= candidate < total and candidate + part_len <= len(target_ext):
+                    candidates.add(candidate)
+            else:
+                if 0 <= candidate and candidate + part_len <= total:
+                    candidates.add(candidate)
+            position = target_ext.find(anchor, position + 1)
+    for candidate in candidates:
+        segment = target_ext[candidate:candidate + part_len]
+        if len(segment) < part_len:
+            continue
+        mismatches = sum(1 for left, right in zip(part_seq, segment) if left != right)
+        if mismatches <= max_mismatches:
+            found[candidate] = mismatches
+    return list(found.items())
+
+def _part_protein_sequence(part: dict) -> str:
+    protein = str(part.get("protein") or "").strip().upper()
+    if protein:
+        return protein
+    if part.get("type") != "CDS":
+        return ""
+    dna = str(part.get("sequence") or "").strip().upper()
+    if len(dna) < 30 or len(dna) % 3 != 0:
+        return ""
+    try:
+        translated = translate_dna(dna, 0).rstrip("*")
+    except Exception:
+        return ""
+    if not translated or "*" in translated:
+        return ""
+    return translated
+
+def _plasmid_frame_translations(sequence: str) -> List[tuple]:
+    translations = []
+    for strand, oriented in (("+", sequence), ("-", reverse_complement_seq(sequence))):
+        for frame in range(3):
+            codons = [
+                oriented[index:index + 3]
+                for index in range(frame, len(oriented) - 2, 3)
+            ]
+            if not codons:
+                continue
+            try:
+                amino_acids = str(Seq("".join(codons)).translate())
+            except Exception:
+                amino_acids = "".join("X" for _ in codons)
+            translations.append((strand, frame, amino_acids))
+    return translations
+
+def _segments_overlap_len(left: List[dict], right: List[dict]) -> int:
+    overlap = 0
+    for a in left:
+        for b in right:
+            start = max(a["start"], b["start"])
+            end = min(a["end"], b["end"])
+            if end >= start:
+                overlap += end - start + 1
+    return overlap
+
+def detect_common_plasmid_features(sequence: str, topology: str,
+                                    plasmid_type: str = "generic") -> List[dict]:
+    total = len(sequence)
+    parts = load_feature_library()
+    profile = PLASMID_TYPE_PROFILES.get((plasmid_type or "generic").strip().lower())
+    if profile:
+        allowed_names = profile["allowed_names"]
+        parts = [part for part in parts if part.get("name") in allowed_names]
+    if not parts or total == 0:
+        return []
+    forward_ext = sequence + sequence if topology == "circular" else sequence
+    reverse_seq = reverse_complement_seq(sequence)
+    reverse_ext = reverse_seq + reverse_seq if topology == "circular" else reverse_seq
+    frame_translations = _plasmid_frame_translations(sequence)
+    raw_hits = []
+
+    for part in parts:
+        dna = str(part.get("sequence") or "").strip().upper()
+        if dna and len(dna) <= total and all(base in "ACGT" for base in dna):
+            max_mismatches = 0 if len(dna) < 30 else max(1, min(8, int(len(dna) * 0.03)))
+            for oriented_ext, is_reverse in ((forward_ext, False), (reverse_ext, True)):
+                for match_index, mismatches in _find_dna_matches(
+                    dna, oriented_ext, total, topology, max_mismatches
+                ):
+                    length = len(dna)
+                    if topology == "circular":
+                        oriented_start = match_index % total
+                    else:
+                        oriented_start = match_index
+                    if is_reverse:
+                        if topology == "linear" and oriented_start + length > total:
+                            continue
+                        forward_start = (total - oriented_start - length) % total
+                    else:
+                        forward_start = oriented_start % total
+                    hit = _make_feature(
+                        part, forward_start, length,
+                        "-" if is_reverse else "+",
+                        1.0 - mismatches / max(length, 1),
+                        "dna", total, topology
+                    )
+                    hit["_length"] = length
+                    raw_hits.append(hit)
+
+        protein = _part_protein_sequence(part)
+        if protein and len(protein) >= 5:
+            for strand, frame, amino_acids in frame_translations:
+                match_index = amino_acids.find(protein)
+                while match_index != -1:
+                    nt_start = frame + 3 * match_index
+                    nt_length = 3 * len(protein)
+                    if nt_start + nt_length <= total:
+                        if strand == "+":
+                            forward_start = nt_start
+                        else:
+                            forward_start = (total - nt_start - nt_length) % total
+                        hit = _make_feature(
+                            part, forward_start, nt_length, strand,
+                            1.0, "protein", total, topology
+                        )
+                        hit["_length"] = nt_length
+                        raw_hits.append(hit)
+                    match_index = amino_acids.find(protein, match_index + 1)
+
+    kept = []
+    sorted_hits = sorted(
+        raw_hits,
+        key=lambda item: (-item.get("identity", 0), -item.get("_length", 0), item.get("start", 0))
+    )
+    for hit in sorted_hits:
+        duplicate = False
+        for existing in kept:
+            if (
+                existing["name"] == hit["name"]
+                and existing["strand"] == hit["strand"]
+                and existing["type"] == hit["type"]
+            ):
+                overlap = _segments_overlap_len(existing["segments"], hit["segments"])
+                if overlap > 0.5 * min(existing["_length"], hit["_length"]):
+                    duplicate = True
+                    break
+        if not duplicate:
+            kept.append(hit)
+
+    typed_kept = []
+    for hit in kept:
+        duplicate = False
+        for existing in typed_kept:
+            if existing["strand"] == hit["strand"] and existing["type"] == hit["type"]:
+                overlap = _segments_overlap_len(existing["segments"], hit["segments"])
+                if overlap > 0.5 * min(existing["_length"], hit["_length"]):
+                    duplicate = True
+                    break
+        if not duplicate:
+            typed_kept.append(hit)
+    kept = typed_kept
+
+    found_names = {(hit["name"], hit["strand"]) for hit in kept}
+    suppressed = []
+    for hit in kept:
+        suppress = False
+        for parent_name in hit.get("_segment_of") or []:
+            for parent in kept:
+                if parent["name"] == parent_name and parent["strand"] == hit["strand"]:
+                    if _segments_overlap_len(parent["segments"], hit["segments"]) > 0:
+                        suppress = True
+                        break
+            if suppress:
+                break
+        if not suppress:
+            suppressed.append(hit)
+
+    results = []
+    for hit in sorted(suppressed, key=lambda item: (item["start"], item["name"])):
+        clean = {key: value for key, value in hit.items() if not key.startswith("_")}
+        results.append(clean)
+    return results
+
+@app.post("/api/plasmid-detect-features")
+def plasmid_detect_features(payload: PlasmidFeatureDetectInput):
+    sequence = normalize_plasmid_dna(payload.sequence)
+    topology = normalize_plasmid_topology(payload.topology)
+    features = detect_common_plasmid_features(
+        sequence, topology, payload.plasmid_type or "generic"
+    )
+    return {"features": features, "count": len(features)}
+
+def alignment_match_symbols(wt_aligned: str, test_aligned: str) -> str:
+    symbols = []
+    for wt_char, test_char in zip(wt_aligned, test_aligned):
+        if wt_char == test_char and wt_char != "-":
+            symbols.append("|")
+        elif wt_char != "-" and test_char != "-":
+            symbols.append(".")
+        else:
+            symbols.append(" ")
+    return "".join(symbols)
+
+def aligned_identity(wt_aligned: str, test_aligned: str) -> float:
+    pairs = 0
+    matches = 0
+    for wt_char, test_char in zip(wt_aligned, test_aligned):
+        if wt_char != "-" and test_char != "-":
+            pairs += 1
+            if wt_char == test_char:
+                matches += 1
+    return matches / pairs if pairs else 0.0
+
+def oriented_interval_to_forward_start0(oriented_start0: int, length: int,
+                                        strand: str, total: int) -> int:
+    if strand == "+":
+        return oriented_start0 % total
+    return (total - (oriented_start0 % total) - length) % total
+
+def forward_coordinate_from_oriented(oriented_index: int, strand: str, total: int) -> int:
+    if strand == "+":
+        return (oriented_index % total) + 1
+    return ((total - 1 - (oriented_index % total)) % total) + 1
+
+def summarize_alignment_events(events: List[dict], unit: str) -> dict:
+    return {
+        "unit": unit,
+        "substitutions": sum(1 for event in events if event["type"] == "substitution"),
+        "insertions": sum(1 for event in events if event["type"] == "insertion"),
+        "deletions": sum(1 for event in events if event["type"] == "deletion"),
+        "truncation_5": sum(1 for event in events if event["type"] == "truncation_5"),
+        "truncation_3": sum(1 for event in events if event["type"] == "truncation_3"),
+        "frameshift": (
+            any(bool(event.get("frameshift")) for event in events)
+            if unit == "bp" else None
+        ),
+        "indel_bp": (
+            sum(
+                event.get("length", 0)
+                for event in events
+                if event["type"] in {"insertion", "deletion", "truncation_5", "truncation_3"}
+            )
+            if unit == "bp" else None
+        )
+    }
+
+def analyze_nt_alignment_events(wt_aligned: str, test_aligned: str, template_length: int,
+                                strand: str, oriented_match_start: Optional[int],
+                                total_length: int, topology: str) -> List[dict]:
+    events = []
+    template_pos = 0
+    test_offset = 0
+    index = 0
+    total_columns = min(len(wt_aligned), len(test_aligned))
+
+    while index < total_columns:
+        wt_char = wt_aligned[index]
+        test_char = test_aligned[index]
+        if wt_char == "-" and test_char == "-":
+            index += 1
+            continue
+        if wt_char != "-" and test_char != "-":
+            if wt_char != test_char:
+                position = template_pos + 1
+                plasmid_position = None
+                if oriented_match_start is not None:
+                    plasmid_position = forward_coordinate_from_oriented(
+                        oriented_match_start + test_offset, strand, total_length
+                    )
+                events.append({
+                    "type": "substitution",
+                    "position": position,
+                    "wt": wt_char,
+                    "mut": test_char,
+                    "length": 1,
+                    "plasmid_position": plasmid_position,
+                    "description": f"第 {position} 位 {wt_char}→{test_char}"
+                })
+            template_pos += 1
+            test_offset += 1
+            index += 1
+            continue
+        if wt_char == "-" and test_char != "-":
+            sequence = []
+            while (
+                index < total_columns
+                and wt_aligned[index] == "-"
+                and test_aligned[index] != "-"
+            ):
+                sequence.append(test_aligned[index])
+                index += 1
+            length = len(sequence)
+            plasmid_start = None
+            plasmid_end = None
+            if oriented_match_start is not None:
+                oriented_start = oriented_match_start + test_offset
+                forward_start0 = oriented_interval_to_forward_start0(
+                    oriented_start, length, strand, total_length
+                )
+                segments = _hit_segments(forward_start0, length, total_length, topology)
+                if segments:
+                    plasmid_start = segments[0]["start"]
+                    plasmid_end = segments[-1]["end"]
+            events.append({
+                "type": "insertion",
+                "position": template_pos,
+                "length": length,
+                "sequence": "".join(sequence),
+                "plasmid_start": plasmid_start,
+                "plasmid_end": plasmid_end,
+                "frameshift": length % 3 != 0,
+                "description": f"插入 {length} bp"
+            })
+            test_offset += length
+            continue
+        if wt_char != "-" and test_char == "-":
+            sequence = []
+            start_position = template_pos + 1
+            while (
+                index < total_columns
+                and wt_aligned[index] != "-"
+                and test_aligned[index] == "-"
+            ):
+                sequence.append(wt_aligned[index])
+                index += 1
+            length = len(sequence)
+            end_position = template_pos + length
+            if start_position == 1 and end_position == template_length:
+                event_type = "truncation_5"
+                description = f"模板区域全部缺失（{length} bp）"
+            elif start_position == 1:
+                event_type = "truncation_5"
+                description = f"5' 端缺失 {length} bp"
+            elif end_position == template_length:
+                event_type = "truncation_3"
+                description = f"3' 端缺失 {length} bp"
+            else:
+                event_type = "deletion"
+                description = f"缺失 {length} bp"
+            plasmid_position = None
+            if oriented_match_start is not None:
+                plasmid_position = forward_coordinate_from_oriented(
+                    oriented_match_start + test_offset, strand, total_length
+                )
+            events.append({
+                "type": event_type,
+                "position": start_position,
+                "end_position": end_position,
+                "length": length,
+                "sequence": "".join(sequence),
+                "plasmid_position": plasmid_position,
+                "frameshift": event_type == "deletion" and length % 3 != 0,
+                "description": description
+            })
+            template_pos += length
+            continue
+        index += 1
+    return events
+
+def analyze_aa_alignment_events(wt_aligned: str, test_aligned: str,
+                                template_length: int, frame: Optional[int] = None,
+                                subject_start_aa: int = 0, strand: str = "+",
+                                total_length: int = 0,
+                                topology: str = "circular") -> List[dict]:
+    events = []
+    template_pos = 0
+    subject_offset = 0
+    index = 0
+    total_columns = min(len(wt_aligned), len(test_aligned))
+
+    def aa_nt_index(subject_index: int) -> Optional[int]:
+        if frame is None:
+            return None
+        return frame + 3 * (subject_start_aa + subject_index)
+
+    while index < total_columns:
+        wt_char = wt_aligned[index]
+        test_char = test_aligned[index]
+        if wt_char == "-" and test_char == "-":
+            index += 1
+            continue
+        if wt_char != "-" and test_char != "-":
+            if wt_char != test_char:
+                position = template_pos + 1
+                plasmid_position = None
+                oriented_nt = aa_nt_index(subject_offset)
+                if oriented_nt is not None:
+                    plasmid_position = forward_coordinate_from_oriented(
+                        oriented_nt, strand, total_length
+                    )
+                events.append({
+                    "type": "substitution",
+                    "position": position,
+                    "wt": wt_char,
+                    "mut": test_char,
+                    "length": 1,
+                    "unit": "aa",
+                    "plasmid_position": plasmid_position,
+                    "description": f"第 {position} 位 {wt_char}→{test_char}"
+                })
+            template_pos += 1
+            subject_offset += 1
+            index += 1
+            continue
+        if wt_char == "-" and test_char != "-":
+            sequence = []
+            while (
+                index < total_columns
+                and wt_aligned[index] == "-"
+                and test_aligned[index] != "-"
+            ):
+                sequence.append(test_aligned[index])
+                index += 1
+            length = len(sequence)
+            plasmid_start = None
+            plasmid_end = None
+            oriented_nt = aa_nt_index(subject_offset)
+            if oriented_nt is not None:
+                nt_length = 3 * length
+                forward_start0 = oriented_interval_to_forward_start0(
+                    oriented_nt, nt_length, strand, total_length
+                )
+                segments = _hit_segments(
+                    forward_start0, nt_length, total_length, topology
+                )
+                if segments:
+                    plasmid_start = segments[0]["start"]
+                    plasmid_end = segments[-1]["end"]
+            events.append({
+                "type": "insertion",
+                "position": template_pos,
+                "length": length,
+                "sequence": "".join(sequence),
+                "unit": "aa",
+                "plasmid_start": plasmid_start,
+                "plasmid_end": plasmid_end,
+                "frameshift": None,
+                "description": f"插入 {length} 个氨基酸"
+            })
+            subject_offset += length
+            continue
+        if wt_char != "-" and test_char == "-":
+            sequence = []
+            start_position = template_pos + 1
+            while (
+                index < total_columns
+                and wt_aligned[index] != "-"
+                and test_aligned[index] == "-"
+            ):
+                sequence.append(wt_aligned[index])
+                index += 1
+            length = len(sequence)
+            end_position = template_pos + length
+            if start_position == 1 and end_position == template_length:
+                event_type = "truncation_5"
+                description = f"模板区域全部缺失（{length} aa）"
+            elif start_position == 1:
+                event_type = "truncation_5"
+                description = f"5' 端缺失 {length} 个氨基酸"
+            elif end_position == template_length:
+                event_type = "truncation_3"
+                description = f"3' 端缺失 {length} 个氨基酸"
+            else:
+                event_type = "deletion"
+                description = f"缺失 {length} 个氨基酸"
+            plasmid_position = None
+            oriented_nt = aa_nt_index(subject_offset)
+            if oriented_nt is not None:
+                plasmid_position = forward_coordinate_from_oriented(
+                    oriented_nt, strand, total_length
+                )
+            events.append({
+                "type": event_type,
+                "position": start_position,
+                "end_position": end_position,
+                "length": length,
+                "sequence": "".join(sequence),
+                "unit": "aa",
+                "plasmid_position": plasmid_position,
+                "frameshift": None,
+                "description": description
+            })
+            template_pos += length
+            continue
+        index += 1
+    return events
+
+def find_template_dna_counterpart(template_name: str) -> str:
+    for item in load_db():
+        if item.get("name") == template_name and not item.get("is_aa"):
+            seq = clean_sequence(item.get("seq", ""))
+            if seq:
+                return seq
+    return ""
+
+def align_dna_template_to_plasmid(sequence: str, topology: str, template_dna: str) -> dict:
+    total = len(sequence)
+    forward_seq = sequence
+    reverse_seq = reverse_complement_seq(sequence)
+    forward_target = forward_seq + forward_seq if topology == "circular" else forward_seq
+    reverse_target = reverse_seq + reverse_seq if topology == "circular" else reverse_seq
+    orient = PairwiseAligner()
+    orient.mode = "local"
+    orient.match_score = 2
+    orient.mismatch_score = -2
+    orient.open_gap_score = -4
+    orient.extend_gap_score = -1
+
+    best = None
+    for strand, target in (("+", forward_target), ("-", reverse_target)):
+        alignment = orient.align(template_dna, target)[0]
+        score = float(alignment.score)
+        if best is None or score > best["score"]:
+            coordinates = alignment.coordinates
+            best = {
+                "strand": strand,
+                "score": score,
+                "alignment": alignment,
+                "t_start": int(coordinates[0][0]),
+                "t_end": int(coordinates[0][-1]),
+                "s_start": int(coordinates[1][0]),
+                "s_end": int(coordinates[1][-1])
+            }
+
+    if best is None:
+        raise HTTPException(status_code=400, detail="未能在质粒序列中比对到该 DNA 模板。")
+
+    alignment = best["alignment"]
+    t_start = best["t_start"]
+    t_end = best["t_end"]
+    s_start = best["s_start"]
+    s_end = best["s_end"]
+    strand = best["strand"]
+    aligned_wt_segment = str(alignment[0])
+    aligned_test_segment = str(alignment[1])
+    wt_aligned = template_dna[:t_start] + aligned_wt_segment + template_dna[t_end:]
+    test_aligned = (
+        "-" * t_start + aligned_test_segment + "-" * (len(template_dna) - t_end)
+    )
+    match_symbols = alignment_match_symbols(wt_aligned, test_aligned)
+    identity = aligned_identity(wt_aligned, test_aligned)
+    covered_template_bases = t_end - t_start
+    coverage_template = covered_template_bases / len(template_dna) if template_dna else 0.0
+
+    oriented_start = s_start % total if topology == "circular" else s_start
+    subject_span = s_end - s_start
+    forward_start0 = oriented_interval_to_forward_start0(
+        oriented_start, subject_span, strand, total
+    )
+    segments = _hit_segments(forward_start0, subject_span, total, topology)
+    match_start = forward_start0 + 1
+    match_end = segments[-1]["end"] if segments else forward_start0 + subject_span
+
+    events = analyze_nt_alignment_events(
+        wt_aligned, test_aligned, len(template_dna),
+        strand, oriented_start, total, topology
+    )
+    summary = summarize_alignment_events(events, "bp")
+
+    test_bases = aligned_test_segment.replace("-", "")
+    test_nt_full = (
+        "N" * t_start + test_bases + "N" * max(len(template_dna) - t_end, 0)
+    )
+    wt_aa = translate_dna(template_dna, 0)
+    test_aa = translate_dna(test_nt_full, 0)
+    aa_wt_aligned, aa_match_symbols, aa_test_aligned, _ = do_alignment(
+        wt_aa, test_aa, is_aa=True
+    )
+    aa_mutations = extract_mutations(aa_wt_aligned, aa_test_aligned)
+
+    candidate_id = "dna_match"
+    candidate = {
+        "id": candidate_id,
+        "start": match_start,
+        "end": match_end,
+        "strand": strand,
+        "frame": f"{strand}1",
+        "length_nt": subject_span,
+        "length_aa": len(wt_aa),
+        "start_codon": template_dna[:3],
+        "stop_codon": template_dna[-3:],
+        "complete": coverage_template >= 0.999,
+        "score": round(best["score"], 2),
+        "identity": round(identity, 4),
+        "coverage_template": round(coverage_template, 4)
+    }
+    return {
+        "method": "dna_alignment",
+        "candidates": [candidate],
+        "selected_candidate_id": candidate_id,
+        "match": {
+            "start": match_start,
+            "end": match_end,
+            "strand": strand,
+            "frame": candidate["frame"],
+            "length_nt": subject_span,
+            "identity": round(identity, 4),
+            "coverage_template": round(coverage_template, 4),
+            "score": round(best["score"], 2),
+            "segments": segments
+        },
+        "nt_alignment": {
+            "wt_aligned": wt_aligned,
+            "test_aligned": test_aligned,
+            "match_symbols": match_symbols,
+            "test_frame_offset": (3 - (t_start % 3)) % 3
+        },
+        "aa_alignment": {
+            "wt_aligned": aa_wt_aligned,
+            "test_aligned": aa_test_aligned,
+            "match_symbols": aa_match_symbols,
+            "mutations": aa_mutations
+        },
+        "events": events,
+        "summary": summary,
+        "notes": []
+    }
+
+def align_aa_template_to_plasmid(sequence: str, topology: str, template_aa: str,
+                                 preferred_candidate_id: Optional[str] = None) -> dict:
+    total = len(sequence)
+    aligner = PairwiseAligner()
+    aligner.mode = "local"
+    aligner.match_score = 3
+    aligner.mismatch_score = -1
+    aligner.open_gap_score = -5
+    aligner.extend_gap_score = -0.5
+
+    raw_candidates = []
+    for strand, oriented in (("+", sequence), ("-", reverse_complement_seq(sequence))):
+        oriented_ext = oriented + oriented if topology == "circular" else oriented
+        for frame in range(3):
+            target_seq = oriented_ext[frame:]
+            codon_length = (len(target_seq) // 3) * 3
+            if codon_length < 3:
+                continue
+            try:
+                translated = str(Seq(target_seq[:codon_length]).translate())
+            except Exception:
+                continue
+            if not translated:
+                continue
+            alignment = aligner.align(template_aa, translated)[0]
+            score = float(alignment.score)
+            if score <= 0:
+                continue
+            coordinates = alignment.coordinates
+            t_start = int(coordinates[0][0])
+            t_end = int(coordinates[0][-1])
+            s_start = int(coordinates[1][0])
+            s_end = int(coordinates[1][-1])
+            aligned_wt_segment = str(alignment[0])
+            aligned_test_segment = str(alignment[1])
+            wt_aligned = template_aa[:t_start] + aligned_wt_segment + template_aa[t_end:]
+            test_aligned = (
+                "-" * t_start + aligned_test_segment + "-" * (len(template_aa) - t_end)
+            )
+            match_symbols = alignment_match_symbols(wt_aligned, test_aligned)
+            identity = aligned_identity(wt_aligned, test_aligned)
+            coverage_template = (t_end - t_start) / len(template_aa) if template_aa else 0.0
+
+            oriented_start_nt = frame + 3 * s_start
+            if topology == "circular" and oriented_start_nt >= total:
+                continue
+            if topology == "linear" and oriented_start_nt + 3 * (s_end - s_start) > total:
+                continue
+            oriented_span_nt = 3 * (s_end - s_start)
+            if oriented_span_nt <= 0:
+                continue
+            forward_start0 = oriented_interval_to_forward_start0(
+                oriented_start_nt, oriented_span_nt, strand, total
+            )
+            segments = _hit_segments(forward_start0, oriented_span_nt, total, topology)
+            match_start = forward_start0 + 1
+            match_end = segments[-1]["end"] if segments else forward_start0 + oriented_span_nt
+            start_codon = oriented_ext[oriented_start_nt:oriented_start_nt + 3]
+            if start_codon not in PLASMID_START_CODONS:
+                start_codon = ""
+            events = analyze_aa_alignment_events(
+                wt_aligned, test_aligned, len(template_aa),
+                frame=frame, subject_start_aa=s_start, strand=strand,
+                total_length=total, topology=topology
+            )
+            summary = summarize_alignment_events(events, "aa")
+            aa_mutations = extract_mutations(wt_aligned, test_aligned)
+            frame_label = f"{strand}{frame + 1}"
+            raw_candidates.append({
+                "id": "",
+                "start": match_start,
+                "end": match_end,
+                "strand": strand,
+                "frame": frame_label,
+                "length_nt": oriented_span_nt,
+                "length_aa": s_end - s_start,
+                "start_codon": start_codon,
+                "stop_codon": "",
+                "complete": coverage_template >= 0.999,
+                "score": round(score, 2),
+                "identity": round(identity, 4),
+                "coverage_template": round(coverage_template, 4),
+                "segments": segments,
+                "_aa_alignment": {
+                    "wt_aligned": wt_aligned,
+                    "test_aligned": test_aligned,
+                    "match_symbols": match_symbols,
+                    "mutations": aa_mutations
+                },
+                "_events": events,
+                "_summary": summary
+            })
+
+    if not raw_candidates:
+        raise HTTPException(status_code=400, detail="未能在质粒序列中比对到该氨基酸模板。")
+
+    raw_candidates.sort(
+        key=lambda item: (-item["score"], -item["identity"], item["start"])
+    )
+    if len(raw_candidates) > 12:
+        raw_candidates = raw_candidates[:12]
+    for index, candidate in enumerate(raw_candidates, 1):
+        candidate["id"] = f"orf_match_{index}"
+
+    selected = raw_candidates[0]
+    if preferred_candidate_id:
+        preferred = next(
+            (item for item in raw_candidates if item["id"] == preferred_candidate_id),
+            None
+        )
+        if preferred is not None:
+            selected = preferred
+
+    candidates_public = [
+        {key: value for key, value in candidate.items() if not key.startswith("_")}
+        for candidate in raw_candidates
+    ]
+    return {
+        "method": "aa_orf_alignment",
+        "candidates": candidates_public,
+        "selected_candidate_id": selected["id"],
+        "match": {
+            "start": selected["start"],
+            "end": selected["end"],
+            "strand": selected["strand"],
+            "frame": selected["frame"],
+            "length_nt": selected["length_nt"],
+            "length_aa": selected["length_aa"],
+            "identity": selected["identity"],
+            "coverage_template": selected["coverage_template"],
+            "score": selected["score"],
+            "segments": selected["segments"]
+        },
+        "nt_alignment": None,
+        "aa_alignment": selected["_aa_alignment"],
+        "events": selected["_events"],
+        "summary": selected["_summary"],
+        "notes": []
+    }
+
+def compare_template_to_plasmid(sequence: str, topology: str, template: dict,
+                                preferred_candidate_id: Optional[str] = None) -> dict:
+    template_seq = clean_sequence(template.get("seq", ""))
+    if not template_seq:
+        raise HTTPException(status_code=400, detail="模板序列为空。")
+    template_name = template.get("name", "未命名模板")
+    is_aa = bool(template.get("is_aa"))
+    if not is_aa:
+        result = align_dna_template_to_plasmid(sequence, topology, template_seq)
+    else:
+        result = align_aa_template_to_plasmid(
+            sequence, topology, template_seq, preferred_candidate_id
+        )
+        dna_reference = find_template_dna_counterpart(template_name)
+        if dna_reference:
+            dna_result = align_dna_template_to_plasmid(sequence, topology, dna_reference)
+            result["method"] = "aa_with_dna_reference"
+            result["nt_alignment"] = dna_result["nt_alignment"]
+            result["events"] = dna_result["events"]
+            result["summary"] = dna_result["summary"]
+            result["notes"].append(
+                "检测到同名 DNA 模板，核苷酸级结构变异结果来自 DNA 模板比对。"
+            )
+        else:
+            result["nt_alignment"] = None
+            result["notes"].append(
+                "当前酶库没有同名 DNA 模板，仅提供氨基酸层面比对结果；移码等核苷酸级结构变异需结合 DNA 模板或参考序列确认。"
+            )
+    result["template"] = {
+        "name": template_name,
+        "category": template.get("category", "默认酶库"),
+        "is_aa": is_aa
+    }
+    return result
+
+@app.post("/api/plasmid-compare")
+def plasmid_compare(payload: PlasmidCompareInput):
+    sequence = normalize_plasmid_dna(payload.sequence)
+    topology = normalize_plasmid_topology(payload.topology)
+    return compare_template_to_plasmid(
+        sequence,
+        topology,
+        payload.template.model_dump(),
+        payload.preferred_candidate_id
+    )
+
+def _xml_local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+def _excel_column_name(index: int) -> str:
+    name = ""
+    while index > 0:
+        index, remainder = divmod(index - 1, 26)
+        name = chr(65 + remainder) + name
+    return name
+
+def _excel_column_index(reference: str) -> int:
+    letters = ""
+    for char in str(reference):
+        if char.isalpha():
+            letters += char
+        else:
+            break
+    index = 0
+    for char in letters.upper():
+        index = index * 26 + (ord(char) - 64)
+    return index
+
+def _sanitize_sheet_name(name: str, used: set) -> str:
+    base = "".join(
+        char for char in str(name or "Sheet")
+        if char not in "[]:*?/\\"
+    ).strip("'") or "Sheet"
+    base = base[:31]
+    candidate = base
+    counter = 2
+    while candidate.lower() in used:
+        suffix = f"_{counter}"
+        candidate = base[:max(1, 31 - len(suffix))] + suffix
+        counter += 1
+    used.add(candidate.lower())
+    return candidate
+
+def _build_worksheet_xml(rows: List[List[str]]) -> str:
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
+    ]
+    for row_index, row in enumerate(rows or [], 1):
+        cells = []
+        for column_index, value in enumerate(row, 1):
+            if value is None or value == "":
+                continue
+            ref = f"{_excel_column_name(column_index)}{row_index}"
+            text = xml_escape(str(value))
+            cells.append(
+                f'<c r="{ref}" t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
+            )
+        if cells:
+            lines.append(f'<row r="{row_index}">{"".join(cells)}</row>')
+    lines.append("</sheetData></worksheet>")
+    return "".join(lines)
+
+def build_xlsx_workbook(sheets: List[tuple]) -> bytes:
+    prepared = []
+    used_names = set()
+    for name, rows in sheets or []:
+        prepared.append((_sanitize_sheet_name(name, used_names), rows or []))
+    if not prepared:
+        prepared = [("Sheet1", [])]
+
+    content_overrides = [
+        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>',
+        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+    ]
+    sheet_entries = []
+    rel_entries = []
+    for index, (sheet_name, _rows) in enumerate(prepared, 1):
+        content_overrides.append(
+            f'<Override PartName="/xl/worksheets/sheet{index}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        )
+        sheet_entries.append(
+            f'<sheet name={xml_quoteattr(sheet_name)} sheetId="{index}" r:id="rId{index}"/>'
+        )
+        rel_entries.append(
+            f'<Relationship Id="rId{index}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{index}.xml"/>'
+        )
+    rel_entries.append(
+        f'<Relationship Id="rId{len(prepared) + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'
+    )
+
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        + "".join(content_overrides)
+        + "</Types>"
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>'
+        "</Relationships>"
+    )
+    workbook = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
+        + "".join(sheet_entries)
+        + "</sheets></workbook>"
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + "".join(rel_entries)
+        + "</Relationships>"
+    )
+    styles = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        '<fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts>'
+        '<fills count="2"><fill><patternFill patternType="none"/></fill>'
+        '<fill><patternFill patternType="gray125"/></fill></fills>'
+        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>'
+        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+        '<cellXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/></cellXfs>'
+        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'
+        "</styleSheet>"
+    )
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", root_rels)
+        archive.writestr("xl/workbook.xml", workbook)
+        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        archive.writestr("xl/styles.xml", styles)
+        for index, (_name, rows) in enumerate(prepared, 1):
+            archive.writestr(
+                f"xl/worksheets/sheet{index}.xml",
+                _build_worksheet_xml(rows)
+            )
+    return buffer.getvalue()
+
+def parse_xlsx_workbook(data: bytes) -> List[tuple]:
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except Exception as exc:
+        raise ValueError("不是有效的 XLSX 文件。") from exc
+    with archive:
+        names = set(archive.namelist())
+        shared_strings = []
+        if "xl/sharedStrings.xml" in names:
+            shared_root = ET.fromstring(archive.read("xl/sharedStrings.xml"))
+            for node in shared_root:
+                if _xml_local_name(node.tag) == "si":
+                    shared_strings.append(
+                        "".join(
+                            item.text or ""
+                            for item in node.iter()
+                            if _xml_local_name(item.tag) == "t"
+                        )
+                    )
+        rels = {}
+        rels_path = "xl/_rels/workbook.xml.rels"
+        if rels_path in names:
+            rels_root = ET.fromstring(archive.read(rels_path))
+            for rel in rels_root:
+                if _xml_local_name(rel.tag) != "Relationship":
+                    continue
+                rel_id = rel.attrib.get("Id", "")
+                target = rel.attrib.get("Target", "")
+                if not rel_id or not target:
+                    continue
+                if target.startswith("/"):
+                    full_path = target.lstrip("/")
+                else:
+                    full_path = posixpath.normpath(posixpath.join("xl", target))
+                rels[rel_id] = full_path
+        if "xl/workbook.xml" not in names:
+            raise ValueError("XLSX 中缺少 workbook.xml。")
+        workbook_root = ET.fromstring(archive.read("xl/workbook.xml"))
+        sheet_refs = []
+        for node in workbook_root.iter():
+            if _xml_local_name(node.tag) != "sheet":
+                continue
+            sheet_name = node.attrib.get("name", "Sheet")
+            rel_id = ""
+            for key, value in node.attrib.items():
+                if key.endswith("}id") or key == "id":
+                    rel_id = value
+                    break
+            target_path = rels.get(rel_id)
+            if target_path and target_path in names:
+                sheet_refs.append((sheet_name, target_path))
+        if not sheet_refs:
+            for name in sorted(
+                item for item in names
+                if item.startswith("xl/worksheets/sheet") and item.endswith(".xml")
+            ):
+                sheet_refs.append((posixpath.splitext(posixpath.basename(name))[0], name))
+        results = []
+        for sheet_name, path in sheet_refs:
+            sheet_root = ET.fromstring(archive.read(path))
+            rows = []
+            for row_node in sheet_root.iter():
+                if _xml_local_name(row_node.tag) != "row":
+                    continue
+                cells = {}
+                max_column = 0
+                for cell in row_node:
+                    if _xml_local_name(cell.tag) != "c":
+                        continue
+                    ref = cell.attrib.get("r", "")
+                    column = _excel_column_index(ref) if ref else max_column + 1
+                    if column <= 0:
+                        column = max_column + 1
+                    cell_type = cell.attrib.get("t", "")
+                    value = ""
+                    if cell_type == "inlineStr":
+                        value = "".join(
+                            item.text or ""
+                            for item in cell.iter()
+                            if _xml_local_name(item.tag) == "t"
+                        )
+                    elif cell_type == "s":
+                        value_node = next(
+                            (item for item in cell if _xml_local_name(item.tag) == "v"),
+                            None
+                        )
+                        try:
+                            value = shared_strings[int((value_node.text or "0").strip())]
+                        except Exception:
+                            value = ""
+                    else:
+                        value_node = next(
+                            (item for item in cell if _xml_local_name(item.tag) == "v"),
+                            None
+                        )
+                        if value_node is not None and value_node.text is not None:
+                            value = value_node.text
+                        elif any(_xml_local_name(item.tag) == "is" for item in cell):
+                            value = "".join(
+                                item.text or ""
+                                for item in cell.iter()
+                                if _xml_local_name(item.tag) == "t"
+                            )
+                    cells[column - 1] = value
+                    max_column = max(max_column, column)
+                if max_column > 0:
+                    rows.append([cells.get(index, "") for index in range(max_column)])
+            results.append((sheet_name, rows))
+        return results
+
+def _build_template_export_sheets(templates: List[dict]) -> List[tuple]:
+    grouped = {}
+    for item in templates:
+        category = str(item.get("category") or "默认酶库").strip() or "默认酶库"
+        grouped.setdefault(category, []).append(item)
+    sheets = []
+    for category in sorted(grouped):
+        rows = [["id", "type", "sequence"]]
+        for item in sorted(
+            grouped[category],
+            key=lambda entry: (str(entry.get("name", "")), bool(entry.get("is_aa")))
+        ):
+            rows.append([
+                str(item.get("name", "")),
+                "aa" if item.get("is_aa") else "dna",
+                str(item.get("seq", ""))
+            ])
+        sheets.append((category, rows))
+    return sheets
+
+@app.post("/api/templates/import-xlsx")
+@with_db_lock
+def import_templates_xlsx(payload: XlsxImportInput):
+    try:
+        raw_data = base64.b64decode(payload.content_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="XLSX 内容无法解码。") from exc
+    try:
+        sheets = parse_xlsx_workbook(raw_data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无法解析 XLSX 文件: {exc}") from exc
+
+    data = load_db()
+    existing = {
+        (str(item.get("name", "")), bool(item.get("is_aa")))
+        for item in data
+    }
+    added_records = []
+    skipped = []
+    header_names = {"id", "name", "名称", "模板名称", "基因模板名称", "gene"}
+    for sheet_name, rows in sheets:
+        category = str(sheet_name or "默认酶库").strip() or "默认酶库"
+        first_non_empty = True
+        for row_index, row in enumerate(rows, 1):
+            values = [str(cell).strip() if cell is not None else "" for cell in row]
+            if not any(values):
+                continue
+            while len(values) < 3:
+                values.append("")
+            name, type_raw, sequence_raw = values[0], values[1], values[2]
+            if (
+                first_non_empty
+                and name.lower() in header_names
+                and (
+                    "type" in type_raw.lower()
+                    or "aa" in type_raw.lower()
+                    or "dna" in type_raw.lower()
+                    or "类型" in type_raw
+                )
+            ):
+                first_non_empty = False
+                continue
+            first_non_empty = False
+            if not name or not type_raw or not sequence_raw:
+                skipped.append({
+                    "sheet": category, "row": row_index,
+                    "reason": "缺少 id、类型或序列"
+                })
+                continue
+            type_key = type_raw.lower().replace(" ", "")
+            if type_key in {"aa", "protein", "蛋白", "氨基酸"}:
+                is_aa = True
+            elif type_key in {"dna", "nt", "核酸", "核苷酸"}:
+                is_aa = False
+            else:
+                skipped.append({
+                    "sheet": category, "row": row_index,
+                    "reason": f"无法识别序列类型: {type_raw}"
+                })
+                continue
+            sequence = clean_sequence(sequence_raw)
+            if not sequence:
+                skipped.append({
+                    "sheet": category, "row": row_index,
+                    "reason": "序列为空"
+                })
+                continue
+            if not is_aa:
+                sequence = sequence.replace("U", "T")
+                invalid_chars = "".join(sorted(set(sequence) - DNA_SEARCH_ALPHABET))
+                if invalid_chars:
+                    skipped.append({
+                        "sheet": category, "row": row_index,
+                        "reason": f"DNA 序列含有非法字符: {invalid_chars}"
+                    })
+                    continue
+            identity = (name, is_aa)
+            if identity in existing:
+                skipped.append({
+                    "sheet": category, "row": row_index,
+                    "reason": "已存在同名同类型模板"
+                })
+                continue
+            existing.add(identity)
+            record = {
+                "name": name,
+                "seq": sequence,
+                "is_aa": is_aa,
+                "category": category
+            }
+            data.append(record)
+            added_records.append(record)
+    if added_records:
+        if not save_db(data):
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "status": "error",
+                    "code": "template_write_failed",
+                    "message": "写入模板库失败，可能是权限受限。"
+                }
+            )
+    return {
+        "status": "success",
+        "added": len(added_records),
+        "skipped": skipped,
+        "categories": sorted({
+            record["category"] for record in added_records
+        })
+    }
+
+@app.get("/api/templates/export-xlsx")
+def export_templates_xlsx(category: Optional[str] = None):
+    templates = load_db()
+    if category and category not in {"all", "__all__"}:
+        templates = [
+            item for item in templates
+            if (item.get("category") or "默认酶库") == category
+        ]
+    if not templates:
+        raise HTTPException(status_code=404, detail="没有可导出的模板。")
+    sheets = _build_template_export_sheets(templates)
+    content = build_xlsx_workbook(sheets)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="templates_export.xlsx"'}
+    )
+
+@app.get("/api/templates/xlsx-template")
+def download_template_xlsx():
+    sheets = [(
+        "示例酶库",
+        [
+            ["id", "type", "sequence"],
+            ["SYNTHETIC_DEMO_AA", "aa", "MAAAA"],
+            ["SYNTHETIC_DEMO_DNA", "dna", "ATGGCTGCTTAA"]
+        ]
+    )]
+    content = build_xlsx_workbook(sheets)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="templates_import_template.xlsx"'}
+    )
 
 def find_available_port(start_port: int = DEFAULT_SERVER_PORT) -> int:
     """优先使用 8000；若被旧实例占用，则顺延寻找本机可用端口。"""
