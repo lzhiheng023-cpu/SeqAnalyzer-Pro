@@ -3,6 +3,8 @@ import os
 import sys
 import json
 import base64
+import re
+import hashlib
 import shutil
 import tempfile
 import time
@@ -19,7 +21,7 @@ from datetime import datetime, timezone
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from functools import wraps
 from typing import List, Optional
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -51,6 +53,16 @@ DB_FILE = os.path.join(BASE_DIR, "templates.json")
 KEY_MUTANTS_FILE = os.path.join(BASE_DIR, "key_mutants.json")
 HTML_FILE = os.path.join(RESOURCE_DIR, "index.html")
 FEATURE_LIBRARY_FILE = os.path.join(RESOURCE_DIR, "feature-library.json")
+MUSIC_DIR = os.environ.get("SEQ_ANALYZER_MUSIC_DIR") or os.path.join(BASE_DIR, "music")
+AUDIO_MIME_TYPES = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".flac": "audio/flac",
+}
 DB_LOCK = threading.RLock()
 KEY_MUTANTS_LOCK = threading.RLock()
 DEFAULT_SERVER_PORT = 8000
@@ -594,6 +606,260 @@ def unlink_key_mutant_result(mutant_id: str, link_id: str):
             }
         )
     return target
+
+# === Key mutant XLSX import / export (same sheet-per-category convention as template library) ===
+KEY_MUTANT_HEADER_FIELDS = {
+    "id": {"id", "name", "名称", "突变体名称", "关键突变体名称", "mutant", "mutant_name"},
+    "template": {"template", "template_name", "模板", "基因模板", "具体基因模板", "模板名称", "基因模板名称"},
+    "type": {"type", "template_type", "类型", "模板类型", "序列类型"},
+    "mutations": {"mutations", "mutation", "突变", "突变位点", "突变信息"},
+    "aa_sequence": {"aa_sequence", "aa_seq", "氨基酸序列", "protein_sequence", "aa序列"},
+}
+
+def _normalize_key_mutant_header(value: str) -> str:
+    return str(value or "").strip().lower().replace(" ", "").replace("_", "_")
+
+def _parse_key_mutant_mutations(raw_text: str) -> List[dict]:
+    text = str(raw_text or "").strip()
+    if not text:
+        return []
+    parts = [part.strip() for part in re.split(r"[;；,，\n\r]+", text) if part.strip()]
+    mutations = []
+    used_positions = set()
+    for part in parts:
+        normalized = (
+            part.strip()
+            .replace("（", "(")
+            .replace("）", ")")
+            .replace("：", ":")
+            .replace(" ", "")
+        )
+        matched = re.fullmatch(
+            r"([A-Za-z*])(\d+)([A-Za-z*])(?:\(([A-Za-z0-9]+)\)|:([A-Za-z0-9]+))?",
+            normalized
+        )
+        if not matched:
+            raise ValueError(f"无法解析突变格式: {part}")
+        wt_char, position_text, mut_char, codon_a, codon_b = matched.groups()
+        position = int(position_text)
+        if position < 1:
+            raise ValueError(f"突变位点必须大于 0: {part}")
+        if position in used_positions:
+            raise ValueError(f"存在重复突变位点: {position}")
+        wt_char = wt_char.upper()
+        mut_char = mut_char.upper()
+        codon = str(codon_a or codon_b or "").strip().upper().replace("U", "T")
+        if codon:
+            if len(codon) != 3 or any(base not in "ACGT" for base in codon):
+                raise ValueError(f"突变 {part} 的密码子无效")
+            try:
+                translated = translate_dna(codon, 0).strip()
+            except ValueError as exc:
+                raise ValueError(f"突变 {part} 的密码子无效: {exc}") from exc
+            if translated != mut_char:
+                raise ValueError(f"密码子 {codon} 不编码突变后氨基酸 {mut_char}")
+        used_positions.add(position)
+        mutations.append({
+            "position": position,
+            "wt": wt_char,
+            "mut": mut_char,
+            "codon": codon,
+            "modified_nt_seq": "",
+        })
+    mutations.sort(key=lambda item: item["position"])
+    return mutations
+
+def _format_key_mutant_mutations(mutations: List[dict]) -> str:
+    parts = []
+    for mutation in mutations or []:
+        wt_char = str(mutation.get("wt", "") or "").strip()
+        mut_char = str(mutation.get("mut", "") or "").strip()
+        position = mutation.get("position", "")
+        codon = str(mutation.get("codon", "") or "").strip().upper()
+        item = f"{wt_char}{position}{mut_char}"
+        if codon:
+            item += f"({codon})"
+        parts.append(item)
+    return "; ".join(parts)
+
+def _key_mutant_header_map(row: List[str]) -> Optional[dict]:
+    normalized = [_normalize_key_mutant_header(cell) for cell in row]
+    if not normalized:
+        return None
+    first = normalized[0]
+    if first not in KEY_MUTANT_HEADER_FIELDS["id"]:
+        return None
+    mapping = {}
+    for field, aliases in KEY_MUTANT_HEADER_FIELDS.items():
+        for index, cell in enumerate(normalized):
+            if cell in aliases:
+                mapping[field] = index
+                break
+    if "template" not in mapping and "mutations" not in mapping and "type" not in mapping:
+        return None
+    return mapping
+
+def _build_key_mutant_export_sheets(mutants: List[dict]) -> List[tuple]:
+    grouped = {}
+    for item in mutants:
+        category = str(item.get("category") or "默认酶库").strip() or "默认酶库"
+        grouped.setdefault(category, []).append(item)
+    sheets = []
+    for category in sorted(grouped):
+        rows = [["id", "template", "type", "mutations", "aa_sequence"]]
+        for item in sorted(grouped[category], key=lambda entry: str(entry.get("name", ""))):
+            rows.append([
+                str(item.get("name", "")),
+                str(item.get("template_name", "")),
+                "aa" if item.get("template_is_aa", True) else "dna",
+                _format_key_mutant_mutations(item.get("mutations", [])),
+                str(item.get("aa_sequence", "") or ""),
+            ])
+        sheets.append((category, rows))
+    return sheets
+
+@app.post("/api/key-mutants/import-xlsx")
+@with_key_mutants_lock
+def import_key_mutants_xlsx(payload: XlsxImportInput):
+    try:
+        raw_data = base64.b64decode(payload.content_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="XLSX 内容无法解码。") from exc
+    try:
+        sheets = parse_xlsx_workbook(raw_data)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"无法解析 XLSX 文件: {exc}") from exc
+
+    data = load_key_mutants()
+    existing_names = {str(item.get("name", "")) for item in data}
+    templates = load_db()
+    added_records = []
+    skipped = []
+    default_columns = {"id": 0, "template": 1, "type": 2, "mutations": 3, "aa_sequence": 4}
+    for sheet_name, rows in sheets:
+        category = str(sheet_name or "默认酶库").strip() or "默认酶库"
+        column_map = dict(default_columns)
+        header_pending = True
+        for row_index, row in enumerate(rows, 1):
+            raw_values = [str(cell).strip() if cell is not None else "" for cell in row]
+            if not any(raw_values):
+                continue
+            if header_pending:
+                header_pending = False
+                detected = _key_mutant_header_map(raw_values)
+                if detected is not None:
+                    column_map = dict(default_columns)
+                    column_map.update(detected)
+                    continue
+            def cell(field: str) -> str:
+                index = column_map.get(field)
+                if index is None or index < 0 or index >= len(raw_values):
+                    return ""
+                return raw_values[index]
+            name = cell("id").strip()
+            template_name = cell("template").strip()
+            type_raw = cell("type").strip()
+            mutations_raw = cell("mutations").strip()
+            aa_sequence_raw = cell("aa_sequence").strip()
+            if not name or not template_name:
+                skipped.append({"sheet": category, "row": row_index, "reason": "缺少 id 或 template"})
+                continue
+            if name in existing_names:
+                skipped.append({"sheet": category, "row": row_index, "reason": "已存在同名关键突变体"})
+                continue
+            type_key = type_raw.lower().replace(" ", "")
+            matched_templates = [item for item in templates if str(item.get("name", "")) == template_name]
+            if type_key in {"aa", "protein", "蛋白", "氨基酸"}:
+                template_is_aa = True
+            elif type_key in {"dna", "nt", "核酸", "核苷酸"}:
+                template_is_aa = False
+            elif not type_key:
+                same_name_types = {bool(item.get("is_aa")) for item in matched_templates}
+                template_is_aa = next(iter(same_name_types)) if len(same_name_types) == 1 else True
+            else:
+                skipped.append({"sheet": category, "row": row_index, "reason": f"无法识别模板类型: {type_raw}"})
+                continue
+            try:
+                mutations = _parse_key_mutant_mutations(mutations_raw)
+            except ValueError as exc:
+                skipped.append({"sheet": category, "row": row_index, "reason": str(exc)})
+                continue
+            if aa_sequence_raw:
+                aa_sequence = "".join(aa_sequence_raw.split()).upper()
+            else:
+                aa_sequence = resolve_enzyme_aa_sequence(template_name, template_is_aa)
+            if aa_sequence and any(mutation["position"] > len(aa_sequence) for mutation in mutations):
+                skipped.append({"sheet": category, "row": row_index, "reason": "突变位点超出氨基酸序列长度"})
+                continue
+            timestamp = now_iso()
+            record = {
+                "id": uuid.uuid4().hex,
+                "name": name,
+                "category": category,
+                "template_name": template_name,
+                "template_is_aa": bool(template_is_aa),
+                "aa_sequence": aa_sequence,
+                "mutations": mutations,
+                "linked_results": [],
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+            data.append(record)
+            added_records.append(record)
+            existing_names.add(name)
+    if added_records:
+        if not save_key_mutants(data):
+            return JSONResponse(
+                status_code=500,
+                content={
+                    "status": "error",
+                    "code": "key_mutant_write_failed",
+                    "message": "写入关键突变体记录失败，可能是权限受限。"
+                }
+            )
+    return {
+        "status": "success",
+        "added": len(added_records),
+        "skipped": skipped,
+        "categories": sorted({record["category"] for record in added_records}),
+    }
+
+@app.get("/api/key-mutants/export-xlsx")
+def export_key_mutants_xlsx(category: Optional[str] = None):
+    mutants = load_key_mutants()
+    if category and category not in {"all", "__all__"}:
+        mutants = [
+            item for item in mutants
+            if (item.get("category") or "默认酶库") == category
+        ]
+    if not mutants:
+        raise HTTPException(status_code=404, detail="没有可导出的关键突变体。")
+    sheets = _build_key_mutant_export_sheets(mutants)
+    content = build_xlsx_workbook(sheets)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="key_mutants_export.xlsx"'}
+    )
+
+@app.get("/api/key-mutants/xlsx-template")
+def download_key_mutant_xlsx_template():
+    sheets = [(
+        "示例酶库",
+        [
+            ["id", "template", "type", "mutations", "aa_sequence"],
+            ["SYNTHETIC_MUTANT_1", "SYNTHETIC_DEMO_AA", "aa", "K2R(CGC); G4W(TGG)", "MKPGFK"],
+            ["SYNTHETIC_MUTANT_2", "SYNTHETIC_DEMO_DNA", "dna", "A2V(GTT)", "MAA"],
+        ]
+    )]
+    content = build_xlsx_workbook(sheets)
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="key_mutants_import_template.xlsx"'}
+    )
 
 def clean_sequence(raw_input: str) -> str:
     raw_input = raw_input.strip()
@@ -2531,6 +2797,135 @@ def open_browser(port: int):
     time.sleep(1.5)
     launch_token = time.time_ns()
     webbrowser.open(f"http://127.0.0.1:{port}/?launch={launch_token}", new=2)
+
+# === Special P5R skin music library: local audio folder auto-playlist ===
+def _music_track_id(relative_path: str) -> str:
+    return hashlib.sha1(relative_path.encode("utf-8")).hexdigest()[:16]
+
+def scan_music_tracks() -> List[dict]:
+    tracks = []
+    if not os.path.isdir(MUSIC_DIR):
+        return tracks
+    for root, dirs, files in os.walk(MUSIC_DIR):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        for filename in sorted(files):
+            if filename.startswith("."):
+                continue
+            ext = os.path.splitext(filename)[1].lower()
+            if ext not in AUDIO_MIME_TYPES:
+                continue
+            full_path = os.path.join(root, filename)
+            if not os.path.isfile(full_path):
+                continue
+            relative_path = os.path.relpath(full_path, MUSIC_DIR).replace(os.sep, "/")
+            folder = os.path.dirname(relative_path).replace(os.sep, "/")
+            album = folder.split("/")[-1] if folder else "本地音乐"
+            stem = os.path.splitext(filename)[0]
+            match = re.match(r"^(\d{1,3})[\s._\-]+(.+)$", stem)
+            track_no = int(match.group(1)) if match else None
+            title = (match.group(2) if match else stem).strip() or stem
+            disc_match = re.search(r"(?:disc|cd|disk)\s*0*(\d+)", album, re.IGNORECASE)
+            disc_no = int(disc_match.group(1)) if disc_match else None
+            try:
+                size = os.path.getsize(full_path)
+                modified = int(os.path.getmtime(full_path))
+            except OSError:
+                size = 0
+                modified = 0
+            track_id = _music_track_id(relative_path)
+            tracks.append({
+                "id": track_id,
+                "title": title,
+                "filename": filename,
+                "relative_path": relative_path,
+                "album": album,
+                "track_no": track_no,
+                "disc_no": disc_no,
+                "extension": ext.lstrip("."),
+                "size": size,
+                "mtime": modified,
+                "url": f"/api/music/tracks/{track_id}",
+            })
+    def sort_key(track: dict):
+        album_base = re.sub(r"\s*\[[^\]]*disc[^\]]*\]\s*", " ", track["album"], flags=re.IGNORECASE).strip().casefold()
+        return (
+            album_base,
+            track["disc_no"] if track["disc_no"] is not None else 0,
+            track["track_no"] if track["track_no"] is not None else 9999,
+            track["filename"].casefold(),
+        )
+    tracks.sort(key=sort_key)
+    return tracks
+
+@app.get("/api/music/tracks")
+def list_music_tracks():
+    tracks = scan_music_tracks()
+    return {"tracks": tracks, "total": len(tracks)}
+
+@app.api_route("/api/music/tracks/{track_id}", methods=["GET", "HEAD"])
+def stream_music_track(track_id: str, request: Request):
+    track = next((item for item in scan_music_tracks() if item["id"] == track_id), None)
+    if not track:
+        raise HTTPException(status_code=404, detail="音乐不存在或已被移除")
+    music_root = os.path.realpath(MUSIC_DIR)
+    full_path = os.path.realpath(os.path.join(MUSIC_DIR, track["relative_path"]))
+    try:
+        inside = os.path.commonpath([music_root, full_path]) == music_root
+    except ValueError:
+        inside = False
+    if not inside or not os.path.isfile(full_path):
+        raise HTTPException(status_code=404, detail="音乐文件不可访问")
+    media_type = AUDIO_MIME_TYPES.get(os.path.splitext(full_path)[1].lower(), "application/octet-stream")
+    file_size = os.path.getsize(full_path)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-cache",
+    }
+    range_header = request.headers.get("range")
+    if range_header:
+        matched = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+        if not matched:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}", "Accept-Ranges": "bytes"})
+        start_text, end_text = matched.groups()
+        if not start_text and not end_text:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}", "Accept-Ranges": "bytes"})
+        if not start_text:
+            suffix = int(end_text)
+            start = max(0, file_size - suffix)
+            end = file_size - 1
+        else:
+            start = int(start_text)
+            end = int(end_text) if end_text else file_size - 1
+        if start >= file_size or start > end:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}", "Accept-Ranges": "bytes"})
+        end = min(end, file_size - 1)
+        content_length = end - start + 1
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        headers["Content-Length"] = str(content_length)
+        if request.method == "HEAD":
+            return Response(status_code=206, media_type=media_type, headers=headers)
+        def iter_range():
+            with open(full_path, "rb") as handle:
+                handle.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    chunk = handle.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+        return StreamingResponse(iter_range(), status_code=206, media_type=media_type, headers=headers)
+    headers["Content-Length"] = str(file_size)
+    if request.method == "HEAD":
+        return Response(status_code=200, media_type=media_type, headers=headers)
+    def iter_full():
+        with open(full_path, "rb") as handle:
+            while True:
+                chunk = handle.read(256 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+    return StreamingResponse(iter_full(), status_code=200, media_type=media_type, headers=headers)
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()
